@@ -1,4 +1,6 @@
-﻿ExportedMaterials/
+﻿*.meta
+*.mat
+ExportedMaterials/
 ShaderCompare/
 *.png
 conversion_manifest.json
@@ -7,6 +9,4 @@ deferred_fixes.json
 issues_log.txt
 issues_report.json
 settings.txt
-ExportedMaterials.meta
-conversion_split_log.json.meta
-deferred_fixes.json.meta
+git_file_inventory.txt
