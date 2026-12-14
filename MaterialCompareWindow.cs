@@ -53,6 +53,7 @@ public class MaterialCompareWindow : EditorWindow
     class ExportedMatRecord
     {
         public string sourceMaterial;
+        public string sourceGuid;
         public string sourceShader;
         public string exportedMaterialPath;
         public string targetShader;
@@ -366,7 +367,6 @@ public class MaterialCompareWindow : EditorWindow
 
         // Poiyomi lighting.
         map["_LightingMonochromatic"] = "_LightMonochrome";
-        map["_ToonRamp"] = "_ShadeRamp";
 
         builtIn.Clear();
         foreach (var pair in map) builtIn[pair.Key] = pair.Value;
@@ -536,6 +536,7 @@ public class MaterialCompareWindow : EditorWindow
         if (tab == Tab.Avatars) DrawAvatarInputs();
         else DrawMaterialInputs();
         DrawConversionPanel();
+        DrawWarnings();
         DrawSettingsPanel();
 
         bool ready = original && (converted || selectedTargetShader);
@@ -689,8 +690,6 @@ public class MaterialCompareWindow : EditorWindow
                 {
                     if (sourceAvatar && !targetAvatar && GUILayout.Button("Create Test Copy", EditorStyles.miniButton))
                         EditorApplication.delayCall += MakeCopy;
-                    if (sourceAvatar && targetAvatar && GUILayout.Button("Assign Hibiki Mats", EditorStyles.miniButton))
-                        EditorApplication.delayCall += FillTarget;
                     if (GUILayout.Button("Rescan", EditorStyles.miniButton, GUILayout.Width(64)))
                         EditorApplication.delayCall += () => { BuildPairs(); Select(0); Repaint(); };
                 }
@@ -803,6 +802,9 @@ public class MaterialCompareWindow : EditorWindow
             using (new EditorGUI.DisabledScope(!CanCopyAndExport()))
                 if (GUILayout.Button("Copy & Export Mats"))
                     EditorApplication.delayCall += CopyAndExportMaterials;
+            using (new EditorGUI.DisabledScope(!sourceAvatar))
+                if (GUILayout.Button(sourceAvatar ? "Apply to Test Avatar" : "Apply to Test Avatar (set a Source Avatar first)"))
+                    EditorApplication.delayCall += ApplyToTestAvatar;
         }
         EditorGUIUtility.labelWidth = 0;
     }
@@ -1214,6 +1216,8 @@ public class MaterialCompareWindow : EditorWindow
 
         var records = new List<ExportedMatRecord>();
         Material createdForOriginal = null;
+        warnings.Clear();
+        bakeCache.Clear();
 
         foreach (var srcMat in sourcesToConvert)
         {
@@ -1229,11 +1233,15 @@ public class MaterialCompareWindow : EditorWindow
             var withheldList = new List<string>();
 
             var srcShader = srcMat.shader;
+            // Target property -> source property that fills it.
+            var chosen = new Dictionary<string, string>();
+            var clashes = new List<string>();
             int propCount = srcShader.GetPropertyCount();
             for (int i = 0; i < propCount; i++)
             {
                 string srcProp = srcShader.GetPropertyName(i);
                 var propType = srcShader.GetPropertyType(i);
+                if (IsEditorMarker(srcProp) || Skipped(srcMat, srcProp)) continue;
                 string mapped = ResolveTargetPropertyForShader(srcProp, propType, newMat);
 
                 if (string.IsNullOrEmpty(mapped) || !Has(newMat, mapped))
@@ -1259,12 +1267,28 @@ public class MaterialCompareWindow : EditorWindow
                     continue;
                 }
 
+                // When two source settings aim at one target, a changed one beats a default.
+                if (!chosen.TryGetValue(mapped, out var rival)) chosen[mapped] = srcProp;
+                else if (!IsDefaultOnMaterial(srcMat, srcProp))
+                {
+                    if (IsDefaultOnMaterial(srcMat, rival)) chosen[mapped] = srcProp;
+                    else if (!Same(Read(srcMat, rival), Read(srcMat, srcProp)))
+                        clashes.Add($"{rival} and {srcProp} both set {mapped}. {rival} was used.|{mapped}");
+                }
+            }
+
+            var textures = new List<KeyValuePair<string, string>>();
+            foreach (var pair in chosen)
+            {
+                string mapped = pair.Key, srcProp = pair.Value;
+                bool isTex = TypeOf(srcMat, srcProp) == ShaderPropertyType.Texture;
                 if (CopyValue(srcMat, srcProp, newMat, mapped))
                 {
                     if (isTex)
                     {
                         newMat.SetTextureScale(mapped, srcMat.GetTextureScale(srcProp));
                         newMat.SetTextureOffset(mapped, srcMat.GetTextureOffset(srcProp));
+                        if (srcMat.GetTexture(srcProp)) textures.Add(new KeyValuePair<string, string>(srcProp, mapped));
                     }
                     movedList.Add($"{srcProp} -> {mapped}");
                 }
@@ -1275,14 +1299,34 @@ public class MaterialCompareWindow : EditorWindow
             }
 
             foreach (var feature in Features) TurnOn(srcMat, newMat, feature);
-            SyncAllToggles(newMat);
-
             AssetDatabase.CreateAsset(newMat, destAssetPath);
+            foreach (var clash in clashes) Warn(newMat, clash.Split('|')[0]);
+            EditorUtility.DisplayProgressBar("Converting", srcMat.name, (float)records.Count / sourcesToConvert.Count);
+            try
+            {
+                ConvertMasks(srcMat, newMat, textures, targetFolder);
+                ConvertRamp(srcMat, newMat);
+                ConvertMatcapBlend(srcMat, newMat, 1);
+                ConvertMatcapBlend(srcMat, newMat, 2);
+                ConvertRenderMode(srcMat, newMat);
+                SyncAllToggles(newMat);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                Warn(newMat, "Conversion stopped partway: " + e.Message);
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+            EditorUtility.SetDirty(newMat);
             if (srcMat == original) createdForOriginal = newMat;
 
             records.Add(new ExportedMatRecord
             {
                 sourceMaterial = srcMat.name,
+                sourceGuid = SourceId(srcMat),
                 sourceShader = srcShader.name,
                 exportedMaterialPath = destAssetPath,
                 targetShader = selectedTargetShader.name,
@@ -1296,13 +1340,15 @@ public class MaterialCompareWindow : EditorWindow
         AssetDatabase.SaveAssets();
         AssetDatabase.Refresh();
 
+        var saved = records.Concat(ReadManifest(targetFolder).Where(old => !records.Any(r => r.sourceGuid == old.sourceGuid))).ToArray();
+
         var manifest = new ConversionExportManifest
         {
             exportedAtUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             exportFolder = targetFolder,
             targetShader = selectedTargetShader.name,
             copiedMaterialCount = records.Count,
-            materials = records.ToArray()
+            materials = saved
         };
 
         string fullManifestPath = Path.Combine(Directory.GetCurrentDirectory(), targetFolder.Replace('/', Path.DirectorySeparatorChar), "conversion_manifest.json");
@@ -1317,7 +1363,8 @@ public class MaterialCompareWindow : EditorWindow
         EditorUtility.RevealInFinder(fullManifestPath);
         EditorUtility.DisplayDialog(
             "Copy & Export Materials",
-            $"Copied {records.Count} material(s) to:\n{targetFolder}\n\nTarget Shader: {selectedTargetShader.name}",
+            $"Copied {records.Count} material(s) to:\n{targetFolder}\n\nTarget Shader: {selectedTargetShader.name}" +
+            (warnings.Count > 0 ? $"\n\n{warnings.Count} item(s) need your input. See the list in the window." : ""),
             "OK");
     }
 
@@ -1453,41 +1500,6 @@ public class MaterialCompareWindow : EditorWindow
         targetAvatar.transform.position += Vector3.right * 1.5f;
         Undo.RegisterCreatedObjectUndo(targetAvatar, "Create test avatar");
         hasCachedBounds = false;
-        Repaint();
-    }
-
-    void FillTarget()
-    {
-        if (!sourceAvatar || !targetAvatar || targetAvatar == sourceAvatar)
-        {
-            EditorUtility.DisplayDialog("Keegans Material Compare", "Pick a target avatar that is different from the source.", "OK");
-            return;
-        }
-        var found = new Dictionary<Material, Material>();
-        var missing = new SortedSet<string>();
-        int slots = 0, already = 0;
-        foreach (var renderer in targetAvatar.GetComponentsInChildren<Renderer>(true))
-        {
-            var materials = renderer.sharedMaterials;
-            bool changed = false;
-            for (int i = 0; i < materials.Length; i++)
-            {
-                var current = materials[i];
-                if (!current) continue;
-                if (IsHibiki(current)) { already++; continue; }
-                if (!found.TryGetValue(current, out var hibiki)) found[current] = hibiki = FindHibiki(current);
-                if (hibiki) { materials[i] = hibiki; changed = true; slots++; }
-                else missing.Add(current.name);
-            }
-            if (!changed) continue;
-            Undo.RecordObject(renderer, "Assign Hibiki materials");
-            renderer.sharedMaterials = materials;
-            PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
-        }
-        var message = $"Assigned {slots} material slots. {already} were already Hibiki.";
-        if (missing.Count > 0) message += "\n\nStill need converting:\n" + string.Join("\n", missing);
-        EditorUtility.DisplayDialog("Keegans Material Compare", message, "OK");
-        InvalidateRows();
         Repaint();
     }
 
@@ -1887,6 +1899,13 @@ public class MaterialCompareWindow : EditorWindow
 
     string TargetName(string source, Material referenceTarget = null)
     {
+        if (original && Skipped(original, source)) return "";
+        if (source == "_ToonRamp" && referenceTarget && original && Has(original, source) && original.GetTexture(source))
+        {
+            foreach (var slot in new[] { "A", "B", "C", "D" })
+                if (Has(referenceTarget, $"_UtilGrad{slot}_Tex") && referenceTarget.GetTexture($"_UtilGrad{slot}_Tex") == original.GetTexture(source))
+                    return $"_UtilGrad{slot}_Tex";
+        }
         if (overrides.TryGetValue(source, out var chosen)) return chosen;
         if (referenceTarget != null)
         {
@@ -2021,6 +2040,9 @@ public class MaterialCompareWindow : EditorWindow
     {
         if (ignored.Contains(name)) return Status.Ignored;
         if (!converted || !Has(converted, dest)) return Status.NoMatch;
+        if (TypeOf(original, name) == ShaderPropertyType.Texture && UVOf(original, name) != 0 &&
+            TypeOf(converted, dest) == ShaderPropertyType.Texture && IsRedrawn(converted, dest, name))
+            return Status.Matched;
         if (!Same(Read(original, name), Read(converted, dest))) return Status.Differs;
         if (TypeOf(original, name) == ShaderPropertyType.Texture && original.GetTexture(name) &&
             (original.GetTextureScale(name) != converted.GetTextureScale(dest) ||
@@ -2083,7 +2105,7 @@ public class MaterialCompareWindow : EditorWindow
         for (int i = 0; i < shader.GetPropertyCount(); i++)
         {
             var name = shader.GetPropertyName(i);
-            if (IsEditorMarker(name)) continue;
+            if (IsEditorMarker(name) || Skipped(original, name)) continue;
             var label = Label(shader, i);
             var propType = shader.GetPropertyType(i);
             if (search.Length > 0 && (name + " " + label).IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) continue;
@@ -2277,6 +2299,9 @@ public class MaterialCompareWindow : EditorWindow
         {
             converted.SetTextureScale(dest, original.GetTextureScale(source));
             converted.SetTextureOffset(dest, original.GetTextureOffset(source));
+            EnableMask(original, source, converted, dest);
+            bakeCache.Clear();
+            ConvertUV(original, source, converted, dest, ConversionFolder(), null);
         }
         EditorUtility.SetDirty(converted);
     }
@@ -2344,7 +2369,7 @@ public class MaterialCompareWindow : EditorWindow
             for (int i = 0; i < srcShader.GetPropertyCount(); i++)
             {
                 string propName = srcShader.GetPropertyName(i);
-                if (IsEditorMarker(propName)) continue;
+                if (IsEditorMarker(propName) || Skipped(original, propName)) continue;
                 string propLabel = Label(srcShader, i);
                 ShaderPropertyType propType = srcShader.GetPropertyType(i);
                 bool isDef = IsDefault(propName);
@@ -2482,6 +2507,634 @@ public class MaterialCompareWindow : EditorWindow
             items = deferredFixes.Where(x => x.actionRequired).ToArray()
         }, true), utf8NoBom);
         EditorUtility.RevealInFinder(logPath);
+    }
+
+    // ---------- Automatic conversion ----------
+
+    class ConversionWarning
+    {
+        public string message;
+        public List<Material> materials = new List<Material>();
+        public string prop;        // Hibiki property the user can set
+        public string choice;      // set when prop is a drop-down whose number is unknown
+        public int typed;
+        public bool texture;       // offers a texture picker and a rebake
+        public Material source;
+        public string sourceProp, folder;
+        public Mesh mesh;
+    }
+
+    readonly List<ConversionWarning> warnings = new List<ConversionWarning>();
+    readonly Dictionary<string, Texture2D> bakeCache = new Dictionary<string, Texture2D>();
+
+    void Warn(Material to, string message, string prop = null, string choice = null)
+    {
+        // The same question for several materials is asked once.
+        var same = warnings.FirstOrDefault(w => !w.texture && w.message == message && w.prop == prop && w.choice == choice);
+        if (same == null) warnings.Add(same = new ConversionWarning { message = message, prop = prop, choice = choice });
+        if (!same.materials.Contains(to)) same.materials.Add(to);
+    }
+
+    // Source settings that must never be copied straight across.
+    static readonly string[][] LegacyProps =
+    {
+        new[] { "_RimColor", "_RimLightColor" }, new[] { "_RimColorTex", "_RimMask" },
+        new[] { "_RimBlur", "_RimSharpness" }, new[] { "_RimBorder", "_RimWidth" }
+    };
+
+    // "_Mode" is the render mode, handled separately. The others are unused leftovers
+    // on Poiyomi materials that would overwrite the real setting.
+    static bool Skipped(Material source, string prop) =>
+        prop == "_Mode" || LegacyProps.Any(p => p[0] == prop && Has(source, p[1]));
+
+    // The number behind a named drop-down option, read from the shader if it says.
+    static int? EnumValue(Material m, string prop, params string[] names)
+    {
+        if (!Has(m, prop)) return null;
+        var attributes = m.shader.GetPropertyAttributes(m.shader.FindPropertyIndex(prop));
+        Func<string, string> clean = x => x.Replace(" ", "").Replace("_", "").ToLowerInvariant();
+        foreach (var wanted in names)
+            foreach (var attribute in attributes)
+            {
+                int open = attribute.IndexOf('(');
+                if (open < 0) continue;
+                var items = attribute.Substring(open + 1).TrimEnd(')').Split(',').Select(x => x.Trim()).ToArray();
+                if (attribute.StartsWith("KeywordEnum"))
+                {
+                    int index = Array.FindIndex(items, x => clean(x) == clean(wanted));
+                    if (index >= 0) return index;
+                    continue;
+                }
+                for (int i = 0; i + 1 < items.Length; i += 2)
+                    if (clean(items[i]) == clean(wanted) &&
+                        float.TryParse(items[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+                        return Mathf.RoundToInt(value);
+            }
+        return null;
+    }
+
+    static string EnumKey(Material m, string prop, string choice) => $"MatCompare.enum.{m.shader.name}.{prop}.{choice}";
+
+    static void SetNumber(Material m, string prop, float value)
+    {
+        if (Has(m, prop) && Group(TypeOf(m, prop)) == "number") Write(m, prop, value.ToString(CultureInfo.InvariantCulture));
+    }
+
+    // Sets a drop-down by name, using what the user taught us if the shader does not say.
+    bool SetChoice(Material m, string prop, string choice, params string[] names)
+    {
+        var value = EnumValue(m, prop, names);
+        if (value == null && EditorPrefs.HasKey(EnumKey(m, prop, choice))) value = EditorPrefs.GetInt(EnumKey(m, prop, choice));
+        if (value == null) return false;
+        SetNumber(m, prop, value.Value);
+        return true;
+    }
+
+    void ConvertRenderMode(Material from, Material to)
+    {
+        var tag = from.GetTag("RenderType", false, "Opaque");
+        bool blends = Has(from, "_DstBlend") && from.GetFloat("_DstBlend") != 0;
+        bool transparent = blends || tag == "Transparent";
+        bool cutout = !transparent && (tag == "TransparentCutout" || (from.renderQueue >= 2450 && from.renderQueue < 2900));
+
+        if (transparent || cutout)
+        {
+            var choice = transparent ? "Transparent" : "Cutout";
+            var names = transparent ? new[] { "Transparent", "Fade", "Alpha Blend" } : new[] { "Cutout", "Alpha Test" };
+            if (!SetChoice(to, "_RenderMode", choice, names))
+            {
+                var learned = LearnRenderMode(to.shader, transparent);
+                if (learned != null) SetNumber(to, "_RenderMode", learned.Value);
+                else Warn(to, $"Needs {choice} rendering. Set the render mode in the Inspector, then press Use Inspector Value.", "_RenderMode", choice);
+            }
+        }
+
+        foreach (var prop in new[] { "_SrcBlend", "_DstBlend", "_ZWrite", "_Cutoff" })
+            if (Has(from, prop)) SetNumber(to, prop, from.GetFloat(prop));
+        to.SetOverrideTag("RenderType", tag);
+        to.renderQueue = from.renderQueue;
+
+        if (from.shader.name.Contains("Grab Pass"))
+        {
+            SetNumber(to, "_GrabPassOn", 1);
+            SyncToggle(to, "_GrabPassOn");
+            Warn(to, "Grab Pass is on. Check blur and refraction by eye, as the two shaders scale them differently.");
+        }
+    }
+
+    // Copies the number from a material in the project that already renders this way.
+    static int? LearnRenderMode(Shader shader, bool transparent)
+    {
+        foreach (var guid in AssetDatabase.FindAssets("t:Material"))
+        {
+            var m = AssetDatabase.LoadAssetAtPath<Material>(AssetDatabase.GUIDToAssetPath(guid));
+            if (!m || m.shader != shader || !Has(m, "_RenderMode") || !Has(m, "_DstBlend")) continue;
+            int mode = Mathf.RoundToInt(float.Parse(Read(m, "_RenderMode"), CultureInfo.InvariantCulture));
+            bool blends = m.GetFloat("_DstBlend") != 0;
+            if (mode != 0 && blends == transparent && (transparent || m.renderQueue >= 2450)) return mode;
+        }
+        return null;
+    }
+
+    static int UVOf(Material m, string textureProp) =>
+        Has(m, textureProp + "UV") ? Mathf.RoundToInt(m.GetFloat(textureProp + "UV")) : 0;
+
+    static void SetChannel(Material to, string textureProp, int channel)
+    {
+        var prop = textureProp + "_Channel";
+        if (!Has(to, prop) || channel < 0 || channel > 3 || Group(TypeOf(to, prop)) != "vector") return;
+        var value = Vector4.zero;
+        value[channel] = 1;
+        if (TypeOf(to, prop) == ShaderPropertyType.Color) to.SetColor(prop, new Color(value.x, value.y, value.z, value.w));
+        else to.SetVector(prop, value);
+    }
+
+    // Puts a mask to work: full strength, on the same color channel as the source.
+    static void EnableMask(Material from, string sourceProp, Material to, string dest, int channel = -1)
+    {
+        if (!dest.EndsWith("MaskTex") || !to.GetTexture(dest)) return;
+        SetNumber(to, dest.Substring(0, dest.Length - 3) + "_Strength", 1);
+        if (channel < 0 && Has(from, sourceProp + "Channel")) channel = Mathf.RoundToInt(from.GetFloat(sourceProp + "Channel"));
+        SetChannel(to, dest, channel);
+    }
+
+    void ConvertMasks(Material from, Material to, List<KeyValuePair<string, string>> textures, string folder)
+    {
+        // Poiyomi packs two detail masks in one image: red for texture, green for normal.
+        if (Has(from, "_DetailMask") && from.GetTexture("_DetailMask") && Has(to, "_DetailNormalTex"))
+        {
+            if (Has(from, "_DetailNormalMap") && from.GetTexture("_DetailNormalMap"))
+            {
+                to.SetTexture("_DetailNormalTex", from.GetTexture("_DetailMask"));
+                SetNumber(to, "_DetailNormal_Strength", 1);
+                SetChannel(to, "_DetailNormalTex", 1);
+                textures.Add(new KeyValuePair<string, string>("_DetailMask", "_DetailNormalTex"));
+            }
+        }
+
+        foreach (var pair in textures)
+            if (pair.Value != "_DetailNormalTex")
+                EnableMask(from, pair.Key, to, pair.Value, pair.Key == "_DetailMask" ? 0 : -1);
+
+        foreach (var pair in textures) ConvertUV(from, pair.Key, to, pair.Value, folder, null);
+    }
+
+    void ConvertRamp(Material from, Material to)
+    {
+        if (!Has(from, "_ToonRamp") || !from.GetTexture("_ToonRamp")) return;
+        if (Has(from, "_LightingMode") && from.GetFloat("_LightingMode") != 0) return;
+        var ramp = from.GetTexture("_ToonRamp");
+
+        foreach (var slot in new[] { "A", "B", "C", "D" })
+        {
+            string use = $"_UtilGrad{slot}_UseTexture", tex = $"_UtilGrad{slot}_Tex";
+            if (!Has(to, use) || !Has(to, tex) || (to.GetFloat(use) != 0 && to.GetTexture(tex) != ramp)) continue;
+            to.SetTexture(tex, ramp);
+            SetNumber(to, use, 1);
+            if (!SetChoice(to, "_ShadeRamp", slot, "Gradient " + slot, "Custom " + slot, "Custom Gradient " + slot, slot))
+                Warn(to, $"The toon ramp is in Custom Gradient {slot}. Pick that gradient under Ramp in the Inspector, then press Use Inspector Value.", "_ShadeRamp", slot);
+            return;
+        }
+        Warn(to, "No free Custom Gradient slot for the toon ramp.");
+    }
+
+    void ConvertMatcapBlend(Material from, Material to, int layer)
+    {
+        string source = layer == 1 ? "_Matcap" : "_Matcap2";
+        if (!Has(from, source + "Enable") || from.GetFloat(source + "Enable") == 0) return;
+
+        var modes = new[]
+        {
+            new[] { "Replace", "Replace", "Normal", "Mix" },
+            new[] { "Add", "Add", "Additive", "Linear Dodge" },
+            new[] { "Multiply", "Multiply" }
+        };
+        string best = null;
+        string[] names = null;
+        float weight = 0;
+        foreach (var mode in modes)
+        {
+            var prop = source + mode[0];
+            if (Has(from, prop) && from.GetFloat(prop) > weight)
+            {
+                weight = from.GetFloat(prop);
+                best = mode[0];
+                names = mode.Skip(1).ToArray();
+            }
+        }
+        if (best == null) return;
+
+        string blend = $"_Matcap{layer}Layer_Blend";
+        SetNumber(to, $"_Matcap{layer}Strength", weight);
+        if (!SetChoice(to, blend, best, names))
+            Warn(to, $"MatCap {layer} uses {best} blending. Set its Blend in the Inspector, then press Use Inspector Value.", blend, best);
+    }
+
+    // ---------- Moving textures from UV1-3 to UV0 ----------
+
+    // Every mesh (and submesh) that wears the source material.
+    List<KeyValuePair<Mesh, int>> MeshesUsing(Material material)
+    {
+        IEnumerable<Renderer> renderers = sourceAvatar
+            ? sourceAvatar.GetComponentsInChildren<Renderer>(true)
+            : Resources.FindObjectsOfTypeAll<Renderer>().Where(r => !EditorUtility.IsPersistent(r) && r.gameObject.scene.IsValid());
+        var found = new List<KeyValuePair<Mesh, int>>();
+        foreach (var renderer in renderers)
+        {
+            var skinned = renderer as SkinnedMeshRenderer;
+            var filter = skinned ? null : renderer.GetComponent<MeshFilter>();
+            var mesh = skinned ? skinned.sharedMesh : filter ? filter.sharedMesh : null;
+            if (!mesh) continue;
+            var materials = renderer.sharedMaterials;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                var use = new KeyValuePair<Mesh, int>(mesh, Mathf.Min(i, mesh.subMeshCount - 1));
+                if (materials[i] == material && !found.Contains(use)) found.Add(use);
+            }
+        }
+        return found;
+    }
+
+    void WarnTexture(Material from, string sourceProp, Material to, string dest, string folder, string message)
+    {
+        warnings.RemoveAll(w => w.texture && w.prop == dest && w.materials.Contains(to));
+        var warning = new ConversionWarning { message = message, texture = true, prop = dest, source = from, sourceProp = sourceProp, folder = folder };
+        warning.materials.Add(to);
+        warnings.Add(warning);
+    }
+
+    // Hibiki reads these textures from UV0, so a texture made for another UV set is redrawn.
+    void ConvertUV(Material from, string sourceProp, Material to, string dest, string folder, Mesh chosen)
+    {
+        int uv = UVOf(from, sourceProp);
+        if (uv == 0 || !from.GetTexture(sourceProp)) return;
+        var texture = from.GetTexture(sourceProp) as Texture2D;
+        if (uv < 0 || uv > 3 || !texture || sourceProp.StartsWith("_DecalTexture"))
+        {
+            WarnTexture(from, sourceProp, to, dest, folder, $"{sourceProp} uses a mapping that cannot be redrawn automatically. Pick a texture.");
+            return;
+        }
+
+        var meshes = chosen
+            ? Enumerable.Range(0, chosen.subMeshCount).Select(i => new KeyValuePair<Mesh, int>(chosen, i)).ToList()
+            : MeshesUsing(from);
+        if (meshes.Count == 0)
+        {
+            WarnTexture(from, sourceProp, to, dest, folder, $"{sourceProp} uses UV{uv}, but no mesh wears {from.name}. Pick its mesh and bake again.");
+            return;
+        }
+
+        var scale = from.GetTextureScale(sourceProp);
+        var offset = from.GetTextureOffset(sourceProp);
+        var key = $"{AssetDatabase.GetAssetPath(texture)}|{uv}|{scale}|{offset}|{string.Join(",", meshes.Select(m => m.Key.GetInstanceID() + ":" + m.Value))}";
+        if (!bakeCache.TryGetValue(key, out var baked) || !baked)
+        {
+            string problem;
+            baked = Bake(texture, meshes, uv, scale, offset, $"{folder}/Baked/{from.name}_{sourceProp}.png", out bool same, out problem);
+            if (same) return;
+            if (!baked)
+            {
+                WarnTexture(from, sourceProp, to, dest, folder, $"{sourceProp} uses UV{uv} and could not be redrawn: {problem}");
+                return;
+            }
+            bakeCache[key] = baked;
+            if (problem != null) WarnTexture(from, sourceProp, to, dest, folder, $"{sourceProp} was redrawn from UV{uv}, but {problem}");
+        }
+
+        to.SetTexture(dest, baked);
+        to.SetTextureScale(dest, Vector2.one);
+        to.SetTextureOffset(dest, Vector2.zero);
+    }
+
+    static Color32[] ReadPixels(Texture2D texture, out int width, out int height, out string problem)
+    {
+        problem = null;
+        width = height = 0;
+        var path = AssetDatabase.GetAssetPath(texture);
+        var importer = AssetImporter.GetAtPath(path) as TextureImporter;
+        var extension = Path.GetExtension(path).ToLowerInvariant();
+
+        // Reading the file keeps the exact values, free of import compression.
+        if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
+        {
+            var raw = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                if (raw.LoadImage(File.ReadAllBytes(path)))
+                {
+                    width = raw.width;
+                    height = raw.height;
+                    return raw.GetPixels32();
+                }
+            }
+            finally { DestroyImmediate(raw); }
+        }
+
+        if (importer && importer.textureType == TextureImporterType.NormalMap)
+        {
+            problem = "normal maps must be PNG or JPG files.";
+            return null;
+        }
+        bool linear = importer && !importer.sRGBTexture;
+        var target = RenderTexture.GetTemporary(texture.width, texture.height, 0, RenderTextureFormat.ARGB32,
+            linear ? RenderTextureReadWrite.Linear : RenderTextureReadWrite.sRGB);
+        var previous = RenderTexture.active;
+        Graphics.Blit(texture, target);
+        RenderTexture.active = target;
+        var copy = new Texture2D(texture.width, texture.height, TextureFormat.RGBA32, false, linear);
+        copy.ReadPixels(new Rect(0, 0, texture.width, texture.height), 0, 0);
+        width = copy.width;
+        height = copy.height;
+        var pixels = copy.GetPixels32();
+        RenderTexture.active = previous;
+        RenderTexture.ReleaseTemporary(target);
+        DestroyImmediate(copy);
+        return pixels;
+    }
+
+    static int Wrap(int value, int size) => ((value % size) + size) % size;
+
+    static Color32 Texel(Color32[] pixels, int width, int height, int x, int y, bool clamp)
+    {
+        x = clamp ? Mathf.Clamp(x, 0, width - 1) : Wrap(x, width);
+        y = clamp ? Mathf.Clamp(y, 0, height - 1) : Wrap(y, height);
+        return pixels[y * width + x];
+    }
+
+    static Color32 Sample(Color32[] pixels, int width, int height, Vector2 uv, bool clamp)
+    {
+        float x = uv.x * width - 0.5f, y = uv.y * height - 0.5f;
+        int x0 = Mathf.FloorToInt(x), y0 = Mathf.FloorToInt(y);
+        float fx = x - x0, fy = y - y0;
+        return Color32.Lerp(
+            Color32.Lerp(Texel(pixels, width, height, x0, y0, clamp), Texel(pixels, width, height, x0 + 1, y0, clamp), fx),
+            Color32.Lerp(Texel(pixels, width, height, x0, y0 + 1, clamp), Texel(pixels, width, height, x0 + 1, y0 + 1, clamp), fx), fy);
+    }
+
+    // Draws the texture as laid out on UV0, looking up each pixel through the other UV set.
+    // Returns null with same = true when the two sets match and nothing needs doing.
+    static Texture2D Bake(Texture2D texture, List<KeyValuePair<Mesh, int>> meshes, int channel,
+        Vector2 scale, Vector2 offset, string assetPath, out bool same, out string problem)
+    {
+        same = true;
+        var sets = new List<(Mesh mesh, int sub, List<Vector2> from, List<Vector2> to)>();
+        foreach (var use in meshes)
+        {
+            var to = new List<Vector2>();
+            var from = new List<Vector2>();
+            use.Key.GetUVs(0, to);
+            use.Key.GetUVs(channel, from);
+            if (to.Count != use.Key.vertexCount || from.Count != use.Key.vertexCount)
+            {
+                same = false;
+                problem = $"{use.Key.name} has no UV{channel}.";
+                return null;
+            }
+            foreach (var index in use.Key.GetTriangles(use.Value))
+                if ((to[index] - from[index]).sqrMagnitude > 0.000001f) { same = false; break; }
+            sets.Add((use.Key, use.Value, from, to));
+        }
+        problem = null;
+        if (same) return null;
+
+        var source = ReadPixels(texture, out int width, out int height, out problem);
+        if (source == null) return null;
+        bool clamp = texture.wrapMode == TextureWrapMode.Clamp;
+        int outWidth = Mathf.Min(width, 4096), outHeight = Mathf.Min(height, 4096);
+        var result = new Color32[outWidth * outHeight];
+        var covered = new bool[result.Length];
+        for (int y = 0; y < outHeight; y++)
+            for (int x = 0; x < outWidth; x++)
+                result[y * outWidth + x] = Sample(source, width, height,
+                    Vector2.Scale(new Vector2((x + 0.5f) / outWidth, (y + 0.5f) / outHeight), scale) + offset, clamp);
+
+        int drawn = 0, clashes = 0;
+        var size = new Vector2(outWidth, outHeight);
+        foreach (var set in sets)
+        {
+            var triangles = set.mesh.GetTriangles(set.sub);
+            for (int t = 0; t + 2 < triangles.Length; t += 3)
+            {
+                int i0 = triangles[t], i1 = triangles[t + 1], i2 = triangles[t + 2];
+                Vector2 a = Vector2.Scale(set.to[i0], size), b = Vector2.Scale(set.to[i1], size), c = Vector2.Scale(set.to[i2], size);
+                float area = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+                if (Mathf.Abs(area) < 0.000001f) continue;
+                var low = Vector2.Min(a, Vector2.Min(b, c));
+                var high = Vector2.Max(a, Vector2.Max(b, c));
+                if (high.x - low.x > outWidth * 4 || high.y - low.y > outHeight * 4) continue;
+
+                for (int y = Mathf.FloorToInt(low.y); y <= Mathf.CeilToInt(high.y); y++)
+                    for (int x = Mathf.FloorToInt(low.x); x <= Mathf.CeilToInt(high.x); x++)
+                    {
+                        float px = x + 0.5f, py = y + 0.5f;
+                        float w0 = ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / area;
+                        float w1 = ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / area;
+                        float w2 = 1 - w0 - w1;
+                        if (w0 < -0.001f || w1 < -0.001f || w2 < -0.001f) continue;
+
+                        var uv = set.from[i0] * w0 + set.from[i1] * w1 + set.from[i2] * w2;
+                        var color = Sample(source, width, height, Vector2.Scale(uv, scale) + offset, clamp);
+                        int index = Wrap(y, outHeight) * outWidth + Wrap(x, outWidth);
+                        if (covered[index])
+                        {
+                            var old = result[index];
+                            if (Mathf.Abs(old.r - color.r) + Mathf.Abs(old.g - color.g) + Mathf.Abs(old.b - color.b) + Mathf.Abs(old.a - color.a) > 48)
+                                clashes++;
+                        }
+                        else drawn++;
+                        covered[index] = true;
+                        result[index] = color;
+                    }
+            }
+        }
+
+        // Spread the edges outward so seams do not show at a distance.
+        for (int pass = 0; pass < 8; pass++)
+        {
+            var before = (bool[])covered.Clone();
+            for (int i = 0; i < result.Length; i++)
+            {
+                if (before[i]) continue;
+                int x = i % outWidth;
+                int n = x > 0 && before[i - 1] ? i - 1
+                    : x < outWidth - 1 && before[i + 1] ? i + 1
+                    : i >= outWidth && before[i - outWidth] ? i - outWidth
+                    : i + outWidth < result.Length && before[i + outWidth] ? i + outWidth : -1;
+                if (n < 0) continue;
+                result[i] = result[n];
+                covered[i] = true;
+            }
+        }
+
+        if (clashes > drawn / 50) problem = "parts of the mesh share the same UV0 space, so some areas may be wrong.";
+
+        var output = new Texture2D(outWidth, outHeight, TextureFormat.RGBA32, false);
+        output.SetPixels32(result);
+        output.Apply();
+        EnsureAssetFolderExists(Path.GetDirectoryName(assetPath).Replace('\\', '/'));
+        File.WriteAllBytes(assetPath, output.EncodeToPNG());
+        DestroyImmediate(output);
+        AssetDatabase.ImportAsset(assetPath);
+
+        var original = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(texture)) as TextureImporter;
+        var importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
+        if (original && importer)
+        {
+            var settings = new TextureImporterSettings();
+            original.ReadTextureSettings(settings);
+            importer.SetTextureSettings(settings);
+            importer.maxTextureSize = original.maxTextureSize;
+            importer.textureCompression = original.textureCompression;
+            importer.SaveAndReimport();
+        }
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+    }
+
+    // A texture this tool redrew for UV0 counts as a match for its source.
+    static bool IsRedrawn(Material m, string dest, string sourceProp)
+    {
+        var path = AssetDatabase.GetAssetPath(m.GetTexture(dest));
+        return !string.IsNullOrEmpty(path) && path.Contains("/Baked/") && path.EndsWith(sourceProp + ".png");
+    }
+
+    // ---------- Warnings ----------
+
+    void Resolve(ConversionWarning warning, int value)
+    {
+        foreach (var m in warning.materials.Where(x => x))
+        {
+            Undo.RecordObject(m, "Set material option");
+            SetNumber(m, warning.prop, value);
+            EditorUtility.SetDirty(m);
+        }
+        var first = warning.materials.FirstOrDefault(x => x);
+        if (first) EditorPrefs.SetInt(EnumKey(first, warning.prop, warning.choice), value);
+        warnings.Remove(warning);
+        InvalidateRows();
+        Repaint();
+    }
+
+    void DrawWarnings()
+    {
+        warnings.RemoveAll(w => !w.materials.Any(m => m));
+        if (warnings.Count == 0) return;
+        GUILayout.Label($"Needs your input ({warnings.Count})", EditorStyles.boldLabel);
+        foreach (var warning in warnings.ToList())
+        {
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                var first = warning.materials.First(m => m);
+                var names = string.Join(", ", warning.materials.Where(m => m).Select(m => m.name));
+                EditorGUILayout.HelpBox($"{names}\n{warning.message}", MessageType.Warning);
+
+                if (warning.texture && Has(first, warning.prop))
+                {
+                    EditorGUI.BeginChangeCheck();
+                    var picked = (Texture)EditorGUILayout.ObjectField("Texture", first.GetTexture(warning.prop), typeof(Texture), false, GUILayout.Height(18));
+                    if (EditorGUI.EndChangeCheck())
+                    {
+                        Undo.RecordObject(first, "Pick texture");
+                        first.SetTexture(warning.prop, picked);
+                        EditorUtility.SetDirty(first);
+                        InvalidateRows();
+                    }
+                    warning.mesh = (Mesh)EditorGUILayout.ObjectField("Mesh", warning.mesh, typeof(Mesh), false);
+                }
+
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (warning.choice != null && Has(first, warning.prop))
+                    {
+                        warning.typed = EditorGUILayout.IntField(warning.typed, GUILayout.Width(40));
+                        if (GUILayout.Button("Set Number")) EditorApplication.delayCall += () => Resolve(warning, warning.typed);
+                        if (GUILayout.Button("Use Inspector Value"))
+                            EditorApplication.delayCall += () => Resolve(warning, Mathf.RoundToInt(float.Parse(Read(first, warning.prop), CultureInfo.InvariantCulture)));
+                    }
+                    if (warning.texture && GUILayout.Button("Bake Again"))
+                        EditorApplication.delayCall += () =>
+                        {
+                            warnings.Remove(warning);
+                            bakeCache.Clear();
+                            ConvertUV(warning.source, warning.sourceProp, first, warning.prop, warning.folder, warning.mesh);
+                            EditorUtility.SetDirty(first);
+                            InvalidateRows();
+                            Repaint();
+                        };
+                    if (GUILayout.Button("Open Inspector")) EditorUtility.OpenPropertyEditor(first);
+                    if (GUILayout.Button("Dismiss")) EditorApplication.delayCall += () => { warnings.Remove(warning); Repaint(); };
+                }
+            }
+        }
+    }
+
+    // ---------- Applying to the test avatar ----------
+
+    string ConversionFolder()
+    {
+        string slug = selectedTargetShader
+            ? string.Concat(selectedTargetShader.name.Select(c => char.IsLetterOrDigit(c) ? c : '_')).Trim('_') : "";
+        if (string.IsNullOrEmpty(slug)) slug = "TargetShader";
+        return NormalizeAssetFolder(exportFolderAssetPath) + "/" + slug;
+    }
+
+    static ExportedMatRecord[] ReadManifest(string folder)
+    {
+        var path = folder + "/conversion_manifest.json";
+        var manifest = File.Exists(path) ? JsonUtility.FromJson<ConversionExportManifest>(File.ReadAllText(path)) : null;
+        return manifest?.materials ?? new ExportedMatRecord[0];
+    }
+
+    // Puts the materials from the latest export on the test avatar, making one if needed.
+    void ApplyToTestAvatar()
+    {
+        if (!sourceAvatar) return;
+        var latest = new Dictionary<string, Material>();
+        foreach (var record in ReadManifest(ConversionFolder()))
+        {
+            var m = AssetDatabase.LoadAssetAtPath<Material>(record.exportedMaterialPath);
+            if (m && !string.IsNullOrEmpty(record.sourceGuid)) latest[record.sourceGuid] = m;
+        }
+
+        if (!targetAvatar || targetAvatar == sourceAvatar) MakeCopy();
+        var missing = new SortedSet<string>();
+        int slots = 0;
+        foreach (var source in sourceAvatar.GetComponentsInChildren<Renderer>(true))
+        {
+            var renderer = Counterpart(source);
+            if (!renderer) continue;
+            var from = source.sharedMaterials;
+            var materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < from.Length && i < materials.Length; i++)
+            {
+                if (!from[i] || IsHibiki(from[i])) continue;
+                if (!latest.TryGetValue(SourceId(from[i]), out var hibiki)) hibiki = FindHibiki(from[i]);
+                if (!hibiki) { missing.Add(from[i].name); continue; }
+                materials[i] = hibiki;
+                changed = true;
+                slots++;
+            }
+            if (!changed) continue;
+            Undo.RecordObject(renderer, "Apply converted materials");
+            renderer.sharedMaterials = materials;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+        }
+
+        if (tab == Tab.Avatars)
+        {
+            BuildPairs();
+            Select(0);
+        }
+        var message = $"Applied {slots} material slots to {targetAvatar.name}.";
+        if (missing.Count > 0) message += "\n\nNot converted yet:\n" + string.Join("\n", missing);
+        EditorUtility.DisplayDialog("Keegans Material Compare", message, "OK");
+        Repaint();
+    }
+
+    static string SourceId(Material m)
+    {
+        if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(m, out string guid, out long id)) return m.name;
+        return guid + ":" + id;
     }
 
     [System.Serializable] class ShaderPropertyRecord { public string name, label, type; }
