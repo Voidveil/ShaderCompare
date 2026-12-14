@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -139,14 +139,25 @@ public class MaterialCompareWindow : EditorWindow
 
     List<Pair> pairs = new List<Pair>();
     int selected = -1;
+
+    enum Tab { Avatars, Materials }
+    Tab tab;
+    // Each tab keeps its own selection.
+    readonly Material[] keptOriginal = new Material[2], keptConverted = new Material[2];
+    readonly Renderer[] keptRenderer = new Renderer[2];
     bool wholeAvatar = true;
     Vector2 pan;
     Vector2 orbit = new Vector2(180, 0), scroll;
     float zoom = 1f;
     string search = "";
-    string shaderFilter = "";
+    bool showDebug;
+
+    // Material view: preview on a mesh instead of the sphere.
+    bool meshView;
+    Mesh previewMesh;
+    List<Renderer> meshUsers;
+    Material meshUsersOriginal, meshUsersConverted;
     bool hideMatched, hideUnused, hideDefaults, hideFallbacks, hideIgnored, hideNoMatch, showPreview, showNames, useSmartFallback, sceneLighting;
-    bool openAvatarFoldout = true;
     bool openShaderFoldout = true;
     bool openSettingsFoldout = false;
     float previewHeight;
@@ -157,6 +168,7 @@ public class MaterialCompareWindow : EditorWindow
     HashSet<string> ignored = new HashSet<string>();
     Shader ignoredFor;
     readonly Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> builtIn = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> defaultValueCache = new Dictionary<string, string>();
     Shader cachedDefaultShader;
@@ -174,12 +186,6 @@ public class MaterialCompareWindow : EditorWindow
 
     List<TargetPropInfo> cachedTargets;
     Shader cachedTargetShader;
-
-    GUIStyle _sectionHeaderStyle;
-    GUIStyle SectionHeaderStyle => _sectionHeaderStyle ??= new GUIStyle(EditorStyles.toolbar)
-    {
-        fixedHeight = 22
-    };
 
     GUIStyle _badgeLabelStyle;
     GUIStyle BadgeLabelStyle => _badgeLabelStyle ??= new GUIStyle(EditorStyles.miniLabel)
@@ -204,7 +210,8 @@ public class MaterialCompareWindow : EditorWindow
         showNames = Pref("showNames", true);
         useSmartFallback = Pref("useSmartFallback", true);
         sceneLighting = Pref("sceneLighting", true);
-        openAvatarFoldout = Pref("fold.avatar", true);
+        tab = (Tab)EditorPrefs.GetInt("MatCompare.tab", 0);
+        meshView = Pref("meshView", false);
         openShaderFoldout = Pref("fold.shader", true);
         openSettingsFoldout = Pref("fold.settings", false);
         previewHeight = EditorPrefs.GetFloat("MatCompare.previewHeight", 240);
@@ -300,6 +307,69 @@ public class MaterialCompareWindow : EditorWindow
         map["_UseMatCap"] = "_Matcap1On";
         map["_UseMatCap2nd"] = "_Matcap2On";
         map["_UseRim"] = "_Rim1On";
+        // Poiyomi MatCap names.
+        map["_MatcapEnable"] = "_Matcap1On";
+        map["_Matcap"] = "_Matcap1Tex";
+        map["_MatcapMask"] = "_Matcap1MaskTex";
+        map["_Matcap2Enable"] = "_Matcap2On";
+        map["_Matcap2"] = "_Matcap2Tex";
+        map["_Matcap2Color"] = "_Matcap2Color";
+        map["_Matcap2Mask"] = "_Matcap2MaskTex";
+        map["_MatCap2ndColor"] = "_Matcap2Color";
+
+        // Poiyomi emission names.
+        map["_EnableEmission"] = "_EmissionOn";
+        map["_EmissionMask"] = "_EmissionMaskTex";
+        map["_EnableEmission1"] = "_Emission2On";
+        map["_EmissionColor1"] = "_Emission2Color";
+        map["_EmissionMap1"] = "_Emission2Map";
+        map["_EmissionStrength1"] = "_Emission2Strength";
+        map["_EmissionMask1"] = "_Emission2MaskTex";
+
+        // Poiyomi decals. Poiyomi numbers them from 0 (no suffix), Hibiki from 1.
+        for (int i = 0; i < 4; i++)
+        {
+            string from = i == 0 ? "" : i.ToString(), to = $"_Decal{i + 1}";
+            map["_DecalEnabled" + from] = to + "On";
+            map["_DecalTexture" + from] = to + "Tex";
+            map["_DecalColor" + from] = to + "Color";
+            map["_DecalBlendAlpha" + from] = to + "Opacity";
+        }
+        map["_DecalMask"] = "_Decal1MaskTex";
+
+        // Poiyomi details.
+        map["_DetailMask"] = "_DetailTexMaskTex";
+        map["_DetailTexIntensity"] = "_DetailStrength";
+        map["_DetailBrightness"] = "_DetailGain";
+
+        // Poiyomi emission layers 3 and 4.
+        for (int i = 2; i < 4; i++)
+        {
+            string to = $"_Emission{i + 1}";
+            map["_EnableEmission" + i] = to + "On";
+            map["_EmissionColor" + i] = to + "Color";
+            map["_EmissionMap" + i] = to + "Map";
+            map["_EmissionStrength" + i] = to + "Strength";
+            map["_EmissionMask" + i] = to + "MaskTex";
+        }
+
+        // Poiyomi MatCap strength, rim light and outline.
+        map["_MatcapIntensity"] = "_Matcap1ColorIntensity";
+        map["_Matcap2Intensity"] = "_Matcap2ColorIntensity";
+        map["_EnableRimLighting"] = "_Rim1On";
+        map["_RimLightColor"] = "_Rim1Color";
+        map["_RimMask"] = "_Rim1MaskTex";
+        map["_RimWidth"] = "_Rim1Size";
+        map["_EnableOutlines"] = "_OutlineOn";
+        map["_LineColor"] = "_OutlineColor";
+        map["_OutlineMask"] = "_OutlineMaskTex";
+
+        // Poiyomi lighting.
+        map["_LightingMonochromatic"] = "_LightMonochrome";
+        map["_ToonRamp"] = "_ShadeRamp";
+
+        builtIn.Clear();
+        foreach (var pair in map) builtIn[pair.Key] = pair.Value;
 
         if (File.Exists(DictionaryPath))
         {
@@ -449,142 +519,325 @@ public class MaterialCompareWindow : EditorWindow
         if (cachedProjectShaders == null)
             RefreshShaderList();
 
-        DrawHeaderFoldouts();
-
-        if (WholeAvatar)
-        {
-            if (Event.current.type == EventType.Layout && original && (converted || selectedTargetShader)) BuildRowsIfDirty();
-            DrawActionStrip();
-            if (showPreview) DrawPreviews();
-            if (original && (converted || selectedTargetShader)) DrawProperties();
-            else EditorGUILayout.HelpBox("Comparing avatars side by side. Select a Material pair, choose a Target Shader, or assign Original and Converted materials.", MessageType.Info);
-            DrawBottomSettingsPanel();
-            return;
-        }
-
-        if (!original || (!converted && !selectedTargetShader))
-        {
-            EditorGUILayout.HelpBox("Assign Original material and a Target Shader (or Converted material), or assign Source and Target avatars.", MessageType.Info);
-            DrawBottomSettingsPanel();
-            return;
-        }
-
-        if (Event.current.type == EventType.Layout) BuildRowsIfDirty();
-
-        DrawActionStrip();
-        if (showPreview && (target || WholeAvatar)) DrawPreviews();
-        DrawProperties();
-        DrawBottomSettingsPanel();
+        // One scroll view for the whole window, so nothing gets squeezed off the bottom.
+        scroll = EditorGUILayout.BeginScrollView(scroll);
+        DrawContents();
+        EditorGUILayout.EndScrollView();
     }
 
-    void DrawHeaderFoldouts()
+    void DrawContents()
+    {
+        DrawTabs();
+        if (showDebug)
+        {
+            DrawDebug();
+            return;
+        }
+        if (tab == Tab.Avatars) DrawAvatarInputs();
+        else DrawMaterialInputs();
+        DrawConversionPanel();
+        DrawSettingsPanel();
+
+        bool ready = original && (converted || selectedTargetShader);
+        if (Event.current.type == EventType.Layout)
+        {
+            if (ready) BuildRowsIfDirty();
+            keywordIssues = FindKeywordIssues(converted);
+        }
+
+        if (showPreview && (WholeAvatar || target || SpherePreview)) DrawPreviews();
+        DrawActionStrip();
+
+        if (ready) DrawProperties();
+        else EditorGUILayout.HelpBox(tab == Tab.Avatars
+            ? "Drop in an avatar to see its materials, or two avatars to compare them."
+            : "Drop in two materials to compare them.", MessageType.Info);
+    }
+
+    // Debug is a view over the current selection, so it does not swap materials.
+    void DrawTabs()
+    {
+        int shown = showDebug ? 2 : (int)tab;
+        int next = GUILayout.Toolbar(shown, new[] { "Compare Avatars", "Compare Materials", "Debug" }, GUILayout.Height(24));
+        if (next == shown) return;
+
+        showDebug = next == 2;
+        if (!showDebug && next != (int)tab)
+        {
+            keptOriginal[(int)tab] = original;
+            keptConverted[(int)tab] = converted;
+            keptRenderer[(int)tab] = target;
+            tab = (Tab)next;
+            original = keptOriginal[(int)tab];
+            converted = keptConverted[(int)tab];
+            target = keptRenderer[(int)tab];
+
+            EditorPrefs.SetInt("MatCompare.tab", (int)tab);
+            overrides.Clear();
+            hasCachedBounds = false;
+            InvalidateRows();
+        }
+        Repaint();
+        GUIUtility.ExitGUI();
+    }
+
+    static string Describe(Material m) => m && m.shader ? $"{m.name}  ({m.shader.name})" : "none";
+
+    void DrawDebug()
     {
         EditorGUIUtility.labelWidth = 110;
 
-        EditorGUI.BeginChangeCheck();
-        openAvatarFoldout = EditorGUILayout.Foldout(openAvatarFoldout, "Avatars & Material Slots", true, EditorStyles.foldoutHeader);
-        if (EditorGUI.EndChangeCheck())
-            SetPrefBool("fold.avatar", openAvatarFoldout);
-
-        if (openAvatarFoldout)
+        GUILayout.Label("Selected", EditorStyles.boldLabel);
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
         {
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
-            {
-                EditorGUI.BeginChangeCheck();
-                sourceAvatar = (GameObject)EditorGUILayout.ObjectField("Source Avatar", sourceAvatar, typeof(GameObject), true);
-                bool sourceChanged = EditorGUI.EndChangeCheck();
-
-                EditorGUI.BeginChangeCheck();
-                targetAvatar = (GameObject)EditorGUILayout.ObjectField("Target Avatar", targetAvatar, typeof(GameObject), true);
-                bool targetChanged = EditorGUI.EndChangeCheck();
-
-                if (sourceChanged || targetChanged)
-                    EditorApplication.delayCall += () => { BuildPairs(); Select(0); Repaint(); };
-
-                if (sourceAvatar)
-                {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        if (!targetAvatar && GUILayout.Button("Create Test Copy", EditorStyles.miniButton))
-                            EditorApplication.delayCall += MakeCopy;
-                        if (targetAvatar && GUILayout.Button("Assign Hibiki Mats", EditorStyles.miniButton))
-                            EditorApplication.delayCall += FillTarget;
-                        if (GUILayout.Button("Rescan", EditorStyles.miniButton, GUILayout.Width(64)))
-                            EditorApplication.delayCall += () => { BuildPairs(); Select(0); Repaint(); };
-                    }
-
-                    if (pairs.Count > 0)
-                    {
-                        var names = pairs.Select((x, i) =>
-                        {
-                            var dst = OnTarget(x) ?? x.to;
-                            var dstLabel = dst ? dst.name : (selectedTargetShader ? selectedTargetShader.name : "none");
-                            return $"{i + 1}. {x.renderer.name} [{x.slot}]: {(x.from ? x.from.name : "missing")} -> {dstLabel}";
-                        }).ToArray();
-                        EditorGUI.BeginChangeCheck();
-                        int choice = EditorGUILayout.Popup("Material Slot", selected, names);
-                        if (EditorGUI.EndChangeCheck())
-                            EditorApplication.delayCall += () => { Select(choice); Repaint(); };
-                    }
-                }
-            }
+            EditorGUILayout.LabelField("From", tab == Tab.Avatars ? "Compare Avatars" : "Compare Materials");
+            EditorGUILayout.LabelField("Original", Describe(original));
+            EditorGUILayout.LabelField("Converted", Describe(converted));
         }
 
-        EditorGUI.BeginChangeCheck();
-        openShaderFoldout = EditorGUILayout.Foldout(openShaderFoldout, "Materials, Target Shader & Export", true, EditorStyles.foldoutHeader);
-        if (EditorGUI.EndChangeCheck())
-            SetPrefBool("fold.shader", openShaderFoldout);
-
-        if (openShaderFoldout)
+        GUILayout.Label("Export", EditorStyles.boldLabel);
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
         {
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            DrawExportFolder();
+            using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUI.BeginChangeCheck();
-                original = (Material)EditorGUILayout.ObjectField("Original Mat", original, typeof(Material), false);
-                converted = (Material)EditorGUILayout.ObjectField("Converted Mat", converted, typeof(Material), false);
-                target = (Renderer)EditorGUILayout.ObjectField("Scene Renderer", target, typeof(Renderer), true);
-                if (EditorGUI.EndChangeCheck())
+                using (new EditorGUI.DisabledScope(!(original && (converted || selectedTargetShader))))
+                    if (GUILayout.Button("Export Bundle")) EditorApplication.delayCall += Export;
+                using (new EditorGUI.DisabledScope(!(original || (tab == Tab.Avatars && pairs.Count > 0))))
+                    if (GUILayout.Button("Export Issues")) EditorApplication.delayCall += ExportIssues;
+                using (new EditorGUI.DisabledScope(!CanWrite(converted)))
+                    if (GUILayout.Button("Load Changes")) EditorApplication.delayCall += LoadChanges;
+            }
+            EditorGUILayout.LabelField("Bundles and issue logs are saved in the ShaderCompare folder of your project.", EditorStyles.wordWrappedMiniLabel);
+        }
+
+        GUILayout.Label("Tools", EditorStyles.boldLabel);
+        using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
+        {
+            using (new EditorGUI.DisabledScope(!original && !converted))
+                if (GUILayout.Button("Open Inspectors"))
                 {
-                    hasCachedBounds = false;
-                    InvalidateRows();
+                    if (original) EditorUtility.OpenPropertyEditor(original);
+                    if (converted) EditorUtility.OpenPropertyEditor(converted);
                 }
+            if (GUILayout.Button("Reload Dictionary")) LoadDictionary();
+            if (GUILayout.Button("Refresh Shaders")) RefreshShaderList();
+            if (GUILayout.Button("Build Dictionary")) EditorApplication.delayCall += BuildDictionary;
+        }
 
-                DrawShaderPicker();
-
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    EditorGUI.BeginChangeCheck();
-                    exportFolderAssetPath = EditorGUILayout.TextField("Export Folder", exportFolderAssetPath);
-                    if (EditorGUI.EndChangeCheck())
-                    {
-                        exportFolderAssetPath = NormalizeAssetFolder(exportFolderAssetPath);
-                        EditorPrefs.SetString("MatCompare.exportFolder", exportFolderAssetPath);
-                    }
-
-                    if (GUILayout.Button("Browse", EditorStyles.miniButton, GUILayout.Width(58)))
-                    {
-                        string picked = EditorUtility.OpenFolderPanel("Select Export Folder Inside Assets", "Assets", "");
-                        if (!string.IsNullOrEmpty(picked))
-                        {
-                            string dataPath = Application.dataPath.Replace('\\', '/');
-                            string normPicked = picked.Replace('\\', '/');
-                            if (normPicked.StartsWith(dataPath, StringComparison.OrdinalIgnoreCase))
-                            {
-                                string rel = "Assets" + normPicked.Substring(dataPath.Length);
-                                exportFolderAssetPath = string.IsNullOrEmpty(rel) ? "Assets/ShaderCompare/ExportedMaterials" : rel;
-                                EditorPrefs.SetString("MatCompare.exportFolder", exportFolderAssetPath);
-                            }
-                            else
-                            {
-                                EditorUtility.DisplayDialog("Export Folder", "Pick a folder inside this Unity project's Assets directory.", "OK");
-                            }
-                        }
-                    }
-                }
+        GUILayout.Label("Shader Keywords (Converted)", EditorStyles.boldLabel);
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+        {
+            var keywords = converted ? string.Join("\n", converted.shaderKeywords.OrderBy(k => k)) : "";
+            if (keywords.Length == 0)
+            {
+                EditorGUILayout.LabelField(converted ? "No keywords enabled." : "No converted material selected.");
+            }
+            else
+            {
+                EditorGUILayout.SelectableLabel(keywords, EditorStyles.textArea,
+                    GUILayout.Height(converted.shaderKeywords.Length * EditorGUIUtility.singleLineHeight + 4));
+                if (GUILayout.Button("Copy Keywords", GUILayout.Width(120)))
+                    EditorGUIUtility.systemCopyBuffer = keywords;
             }
         }
 
         EditorGUIUtility.labelWidth = 0;
+    }
+
+    void DrawAvatarInputs()
+    {
+        EditorGUIUtility.labelWidth = 110;
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+        {
+            EditorGUI.BeginChangeCheck();
+            sourceAvatar = (GameObject)EditorGUILayout.ObjectField("Source Avatar", sourceAvatar, typeof(GameObject), true);
+            targetAvatar = (GameObject)EditorGUILayout.ObjectField("Target Avatar", targetAvatar, typeof(GameObject), true);
+            if (EditorGUI.EndChangeCheck())
+                EditorApplication.delayCall += () =>
+                {
+                    original = converted = null;
+                    target = null;
+                    InvalidateRows();
+                    BuildPairs();
+                    Select(0);
+                    Repaint();
+                };
+
+            if (MainAvatar)
+            {
+                if (pairs.Count > 0)
+                {
+                    var names = pairs.Select((x, i) =>
+                    {
+                        var dst = OnTarget(x);
+                        if (!dst) dst = x.to;
+                        var dstLabel = dst && dst != x.from ? dst.name : "not converted";
+                        return $"{i + 1}. {x.renderer.name} [{x.slot}]: {(x.from ? x.from.name : "missing")} -> {dstLabel}";
+                    }).ToArray();
+                    EditorGUI.BeginChangeCheck();
+                    int choice = EditorGUILayout.Popup("Material Slot", selected, names);
+                    if (EditorGUI.EndChangeCheck())
+                        EditorApplication.delayCall += () => { Select(choice); Repaint(); };
+
+                    EditorGUI.BeginChangeCheck();
+                    converted = (Material)EditorGUILayout.ObjectField("Converted Mat", converted, typeof(Material), false);
+                    if (EditorGUI.EndChangeCheck()) InvalidateRows();
+                }
+
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (sourceAvatar && !targetAvatar && GUILayout.Button("Create Test Copy", EditorStyles.miniButton))
+                        EditorApplication.delayCall += MakeCopy;
+                    if (sourceAvatar && targetAvatar && GUILayout.Button("Assign Hibiki Mats", EditorStyles.miniButton))
+                        EditorApplication.delayCall += FillTarget;
+                    if (GUILayout.Button("Rescan", EditorStyles.miniButton, GUILayout.Width(64)))
+                        EditorApplication.delayCall += () => { BuildPairs(); Select(0); Repaint(); };
+                }
+            }
+        }
+        EditorGUIUtility.labelWidth = 0;
+    }
+
+    void DrawMaterialInputs()
+    {
+        EditorGUIUtility.labelWidth = 110;
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+        {
+            EditorGUI.BeginChangeCheck();
+            original = (Material)EditorGUILayout.ObjectField("Original Mat", original, typeof(Material), false);
+            converted = (Material)EditorGUILayout.ObjectField("Converted Mat", converted, typeof(Material), false);
+            if (EditorGUI.EndChangeCheck())
+            {
+                overrides.Clear();
+                hasCachedBounds = false;
+                InvalidateRows();
+            }
+            DrawMeshPicker();
+        }
+        EditorGUIUtility.labelWidth = 0;
+    }
+
+    // Objects in the open scene that wear either of the compared materials.
+    void FindMeshUsers()
+    {
+        if (meshUsers != null && meshUsersOriginal == original && meshUsersConverted == converted) return;
+        meshUsersOriginal = original;
+        meshUsersConverted = converted;
+        meshUsers = Resources.FindObjectsOfTypeAll<Renderer>()
+            .Where(r => !EditorUtility.IsPersistent(r) && r.gameObject.scene.IsValid() &&
+                        (r.gameObject.hideFlags & HideFlags.HideAndDontSave) == 0 &&
+                        r.sharedMaterials.Any(m => m && (m == original || m == converted)))
+            .OrderBy(r => r.name)
+            .ToList();
+    }
+
+    void OnHierarchyChange()
+    {
+        meshUsers = null;
+        Repaint();
+    }
+
+    void UseMesh(Renderer renderer, Mesh mesh)
+    {
+        target = renderer;
+        previewMesh = mesh;
+        hasCachedBounds = false;
+    }
+
+    void DrawMeshPicker()
+    {
+        EditorGUI.BeginChangeCheck();
+        meshView = EditorGUILayout.Toggle("Mesh View", meshView);
+        bool switched = EditorGUI.EndChangeCheck();
+        if (switched)
+        {
+            SetPrefBool("meshView", meshView);
+            hasCachedBounds = false;
+            if (meshView && !target && !previewMesh)
+            {
+                FindMeshUsers();
+                if (meshUsers.Count > 0) UseMesh(meshUsers[0], null);
+            }
+            // Redraw from the start, since the controls below just changed.
+            Repaint();
+            GUIUtility.ExitGUI();
+        }
+        if (!meshView) return;
+
+        if (Event.current.type == EventType.Layout || meshUsers == null) FindMeshUsers();
+
+        if (meshUsers.Count > 0)
+        {
+            var names = meshUsers.Select((r, i) => r ? $"{i + 1}. {r.transform.root.name} - {r.name}" : "missing").ToArray();
+            EditorGUI.BeginChangeCheck();
+            int pick = EditorGUILayout.Popup("Used On", meshUsers.IndexOf(target), names);
+            if (EditorGUI.EndChangeCheck()) UseMesh(meshUsers[pick], null);
+        }
+
+        EditorGUI.BeginChangeCheck();
+        var renderer = (Renderer)EditorGUILayout.ObjectField("Scene Object", target, typeof(Renderer), true);
+        if (EditorGUI.EndChangeCheck()) UseMesh(renderer, null);
+
+        EditorGUI.BeginChangeCheck();
+        var mesh = (Mesh)EditorGUILayout.ObjectField("Or Mesh Asset", previewMesh, typeof(Mesh), false);
+        if (EditorGUI.EndChangeCheck()) UseMesh(null, mesh);
+
+        if (!target && !previewMesh)
+            EditorGUILayout.LabelField("Pick a mesh. The sphere is shown until then.", EditorStyles.miniLabel);
+    }
+
+    void DrawConversionPanel()
+    {
+        EditorGUI.BeginChangeCheck();
+        openShaderFoldout = EditorGUILayout.Foldout(openShaderFoldout, "Conversion", true, EditorStyles.foldoutHeader);
+        if (EditorGUI.EndChangeCheck())
+            SetPrefBool("fold.shader", openShaderFoldout);
+        if (!openShaderFoldout) return;
+
+        EditorGUIUtility.labelWidth = 110;
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+        {
+            DrawShaderPicker();
+
+            using (new EditorGUI.DisabledScope(!CanCopyAndExport()))
+                if (GUILayout.Button("Copy & Export Mats"))
+                    EditorApplication.delayCall += CopyAndExportMaterials;
+        }
+        EditorGUIUtility.labelWidth = 0;
+    }
+
+    void DrawExportFolder()
+    {
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            EditorGUI.BeginChangeCheck();
+            exportFolderAssetPath = EditorGUILayout.TextField("Export Folder", exportFolderAssetPath);
+            if (EditorGUI.EndChangeCheck())
+            {
+                exportFolderAssetPath = NormalizeAssetFolder(exportFolderAssetPath);
+                EditorPrefs.SetString("MatCompare.exportFolder", exportFolderAssetPath);
+            }
+
+            if (GUILayout.Button("Browse", EditorStyles.miniButton, GUILayout.Width(58)))
+            {
+                string picked = EditorUtility.OpenFolderPanel("Select Export Folder Inside Assets", "Assets", "");
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    string dataPath = Application.dataPath.Replace('\\', '/');
+                    string normPicked = picked.Replace('\\', '/');
+                    if (normPicked.StartsWith(dataPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exportFolderAssetPath = "Assets" + normPicked.Substring(dataPath.Length);
+                        EditorPrefs.SetString("MatCompare.exportFolder", exportFolderAssetPath);
+                    }
+                    else
+                    {
+                        EditorUtility.DisplayDialog("Export Folder", "Pick a folder inside this Unity project's Assets directory.", "OK");
+                    }
+                }
+            }
+        }
     }
 
     void DrawShaderPicker()
@@ -840,14 +1093,14 @@ public class MaterialCompareWindow : EditorWindow
         return p;
     }
 
-    void DrawBottomSettingsPanel()
+    void DrawSettingsPanel()
     {
         using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
         {
             EditorGUI.BeginChangeCheck();
             openSettingsFoldout = EditorGUILayout.Foldout(
                 openSettingsFoldout,
-                $"Settings & Filters  |  Differs: {counts[(int)Status.Differs]}  NoMatch: {counts[(int)Status.NoMatch]}  Matched: {counts[(int)Status.Matched]}  Shown: {rows.Count}",
+                $"View & Filters  |  Differs: {counts[(int)Status.Differs]}  NoMatch: {counts[(int)Status.NoMatch]}  Matched: {counts[(int)Status.Matched]}  Shown: {rows.Count}",
                 true);
             if (EditorGUI.EndChangeCheck())
                 SetPrefBool("fold.settings", openSettingsFoldout);
@@ -877,20 +1130,6 @@ public class MaterialCompareWindow : EditorWindow
                     EditorPrefs.SetFloat("MatCompare.previewHeight", previewHeight);
                 }
                 GUILayout.Label($"{Mathf.RoundToInt(previewHeight)}px", EditorStyles.miniLabel, GUILayout.Width(38));
-
-                if (GUILayout.Button("Reload Dict", EditorStyles.miniButton, GUILayout.Width(74)))
-                    LoadDictionary();
-            }
-
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                EditorGUIUtility.labelWidth = 82;
-                var nextFilter = EditorGUILayout.TextField("Shader Filter", shaderFilter);
-                if (nextFilter != shaderFilter) shaderFilter = nextFilter;
-                EditorGUIUtility.labelWidth = 0;
-
-                if (GUILayout.Button("Refresh Shaders", EditorStyles.miniButton, GUILayout.Width(96)))
-                    RefreshShaderList();
             }
         }
     }
@@ -911,24 +1150,6 @@ public class MaterialCompareWindow : EditorWindow
     {
         using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
         {
-            using (new EditorGUI.DisabledScope(!CanCopyAndExport()))
-            {
-                if (GUILayout.Button("Copy & Export Mats", EditorStyles.toolbarButton, GUILayout.Width(116)))
-                    EditorApplication.delayCall += CopyAndExportMaterials;
-            }
-            if (GUILayout.Button("Inspectors", EditorStyles.toolbarButton, GUILayout.Width(72)))
-            {
-                if (original) EditorUtility.OpenPropertyEditor(original);
-                if (converted) EditorUtility.OpenPropertyEditor(converted);
-            }
-            if (original && (converted || selectedTargetShader) && GUILayout.Button("Export Bundle", EditorStyles.toolbarButton, GUILayout.Width(86)))
-                Export();
-            if ((original || pairs.Count > 0) && GUILayout.Button("Export Issues", EditorStyles.toolbarButton, GUILayout.Width(86)))
-                ExportIssues();
-            if (converted && GUILayout.Button("Load Changes", EditorStyles.toolbarButton, GUILayout.Width(86)))
-                EditorApplication.delayCall += LoadChanges;
-
-            GUILayout.Space(6);
             EditorGUI.BeginChangeCheck();
             search = EditorGUILayout.TextField(search, EditorStyles.toolbarSearchField, GUILayout.MinWidth(110));
             if (EditorGUI.EndChangeCheck()) InvalidateRows();
@@ -939,7 +1160,7 @@ public class MaterialCompareWindow : EditorWindow
     {
         if (selectedTargetShader == null) return false;
         if (original != null) return true;
-        return sourceAvatar != null && pairs.Count > 0;
+        return tab == Tab.Avatars && sourceAvatar != null && pairs.Count > 0;
     }
 
     static void EnsureAssetFolderExists(string assetFolder)
@@ -966,7 +1187,7 @@ public class MaterialCompareWindow : EditorWindow
         }
 
         List<Material> sourcesToConvert = new List<Material>();
-        if (sourceAvatar != null && pairs.Count > 0)
+        if (tab == Tab.Avatars && sourceAvatar != null && pairs.Count > 0)
         {
             var seen = new HashSet<Material>();
             foreach (var p in pairs)
@@ -992,7 +1213,7 @@ public class MaterialCompareWindow : EditorWindow
         EnsureAssetFolderExists(targetFolder);
 
         var records = new List<ExportedMatRecord>();
-        Material firstCreated = null;
+        Material createdForOriginal = null;
 
         foreach (var srcMat in sourcesToConvert)
         {
@@ -1038,7 +1259,7 @@ public class MaterialCompareWindow : EditorWindow
                     continue;
                 }
 
-                if (Write(newMat, mapped, Read(srcMat, srcProp)))
+                if (CopyValue(srcMat, srcProp, newMat, mapped))
                 {
                     if (isTex)
                     {
@@ -1053,8 +1274,11 @@ public class MaterialCompareWindow : EditorWindow
                 }
             }
 
+            foreach (var feature in Features) TurnOn(srcMat, newMat, feature);
+            SyncAllToggles(newMat);
+
             AssetDatabase.CreateAsset(newMat, destAssetPath);
-            if (firstCreated == null) firstCreated = newMat;
+            if (srcMat == original) createdForOriginal = newMat;
 
             records.Add(new ExportedMatRecord
             {
@@ -1084,9 +1308,9 @@ public class MaterialCompareWindow : EditorWindow
         string fullManifestPath = Path.Combine(Directory.GetCurrentDirectory(), targetFolder.Replace('/', Path.DirectorySeparatorChar), "conversion_manifest.json");
         File.WriteAllText(fullManifestPath, JsonUtility.ToJson(manifest, true), new UTF8Encoding(false));
 
-        if (firstCreated != null && original != null && records.Any(r => r.sourceMaterial == original.name))
+        if (createdForOriginal != null)
         {
-            converted = firstCreated;
+            converted = createdForOriginal;
             InvalidateRows();
         }
 
@@ -1101,7 +1325,8 @@ public class MaterialCompareWindow : EditorWindow
     {
         if (overrides.TryGetValue(srcProp, out var ov) && !string.IsNullOrWhiteSpace(ov))
             return ov.Trim();
-        if (map.TryGetValue(srcProp, out var mapped) && Has(targetMat, mapped))
+        var mapped = Mapped(srcProp, targetMat.shader);
+        if (mapped != null)
             return mapped;
         if (Has(targetMat, srcProp))
             return srcProp;
@@ -1130,7 +1355,12 @@ public class MaterialCompareWindow : EditorWindow
 
     static bool IsHibiki(Material m) => m && m.shader && m.shader.name.StartsWith("Hibiki");
 
-    static Material FindHibiki(Material from)
+    bool IsTargetMaterial(Material m) => m && m.shader && (IsHibiki(m) || m.shader == selectedTargetShader);
+
+    // The only materials this window may change: converted ones, never a source material.
+    bool CanWrite(Material m) => IsTargetMaterial(m) && m != original && !pairs.Any(p => p.from == m);
+
+    Material FindHibiki(Material from)
     {
         if (!from) return null;
         var folder = Path.GetDirectoryName(AssetDatabase.GetAssetPath(from));
@@ -1139,8 +1369,8 @@ public class MaterialCompareWindow : EditorWindow
         {
             var path = AssetDatabase.GUIDToAssetPath(guid);
             var m = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (!m || !m.shader || m == from) continue;
-            if (m.name != from.name && m.name != from.name + "_Toon" && !m.name.StartsWith(from.name + "_")) continue;
+            if (m == from || !IsTargetMaterial(m)) continue;
+            if (m.name != from.name && m.name != from.name + "_Toon" && !m.name.StartsWith(from.name + "_Hibiki")) continue;
             if (!string.IsNullOrEmpty(folder) && Path.GetDirectoryName(path) == folder) return m;
             if (fallback == null) fallback = m;
         }
@@ -1149,7 +1379,7 @@ public class MaterialCompareWindow : EditorWindow
 
     Renderer Counterpart(Renderer source)
     {
-        if (!targetAvatar || !source) return null;
+        if (!sourceAvatar || !targetAvatar || !source) return null;
         var path = AnimationUtility.CalculateTransformPath(source.transform, sourceAvatar.transform);
         var found = path.Length == 0 ? targetAvatar.transform : targetAvatar.transform.Find(path);
         var renderer = found ? found.GetComponent<Renderer>() : null;
@@ -1170,9 +1400,9 @@ public class MaterialCompareWindow : EditorWindow
         pairs = new List<Pair>();
         selected = -1;
         hasCachedBounds = false;
-        if (!sourceAvatar) return;
+        if (!MainAvatar) return;
         var seen = new HashSet<string>();
-        foreach (var renderer in sourceAvatar.GetComponentsInChildren<Renderer>(true))
+        foreach (var renderer in MainAvatar.GetComponentsInChildren<Renderer>(true))
         {
             var counterpart = Counterpart(renderer);
             var srcMats = renderer.sharedMaterials;
@@ -1206,7 +1436,8 @@ public class MaterialCompareWindow : EditorWindow
         original = pair.from;
         target = pair.renderer;
         var current = OnTarget(pair);
-        converted = current ? current : (pair.to ? pair.to : FindHibiki(pair.from));
+        converted = CanWrite(current) ? current : CanWrite(pair.to) ? pair.to : FindHibiki(pair.from);
+        if (!CanWrite(converted)) converted = null;
         if (selectedTargetShader == null && converted && converted.shader)
             selectedTargetShader = converted.shader;
         overrides.Clear();
@@ -1260,7 +1491,18 @@ public class MaterialCompareWindow : EditorWindow
         Repaint();
     }
 
-    bool WholeAvatar => wholeAvatar && sourceAvatar && targetAvatar;
+    GameObject MainAvatar => sourceAvatar ? sourceAvatar : targetAvatar;
+    bool TwoAvatars => sourceAvatar && targetAvatar && sourceAvatar != targetAvatar;
+    bool WholeAvatar => tab == Tab.Avatars && wholeAvatar && MainAvatar;
+    // Material view without a scene object: draws a mesh asset, or the sphere.
+    bool SpherePreview => tab == Tab.Materials && original && !(meshView && target);
+    Mesh PlainMesh => meshView && previewMesh ? previewMesh : Sphere;
+    static Mesh Sphere => Resources.GetBuiltinResource<Mesh>("New-Sphere.fbx");
+
+    // A second preview only when there is a second thing to show.
+    bool TwoPreviews =>
+        tab == Tab.Avatars && TwoAvatars ? WholeAvatar || converted
+        : (tab == Tab.Materials || !MainAvatar) && converted && converted != original;
 
     Mesh MeshOf(Renderer renderer)
     {
@@ -1282,11 +1524,12 @@ public class MaterialCompareWindow : EditorWindow
 
     Bounds Frame()
     {
+        if (SpherePreview) return PlainMesh.bounds;
         if (hasCachedBounds) return cachedBounds;
         var list = WholeAvatar
-            ? sourceAvatar.GetComponentsInChildren<Renderer>().Where(r => r.enabled).ToArray()
+            ? MainAvatar.GetComponentsInChildren<Renderer>().Where(r => r.enabled).ToArray()
             : new[] { target };
-        var root = RootOf(WholeAvatar ? sourceAvatar : null, target);
+        var root = RootOf(WholeAvatar ? MainAvatar : null, target);
         var toRoot = Matrix4x4.TRS(root.position, root.rotation, Vector3.one).inverse;
         var bounds = new Bounds();
         for (int i = 0; i < list.Length; i++)
@@ -1303,7 +1546,7 @@ public class MaterialCompareWindow : EditorWindow
     {
         using (new EditorGUILayout.HorizontalScope())
         {
-            if (sourceAvatar && targetAvatar && target)
+            if (tab == Tab.Avatars && MainAvatar && target)
             {
                 EditorGUI.BeginChangeCheck();
                 wholeAvatar = GUILayout.Toggle(wholeAvatar, "Whole Avatar", EditorStyles.miniButton, GUILayout.Width(96));
@@ -1314,7 +1557,7 @@ public class MaterialCompareWindow : EditorWindow
         }
 
         var area = GUILayoutUtility.GetRect(100, previewHeight, GUILayout.ExpandWidth(true));
-        if (!target && !WholeAvatar) return;
+        if (!target && !WholeAvatar && !SpherePreview) return;
 
         var e = Event.current;
         if (area.Contains(e.mousePosition))
@@ -1333,12 +1576,15 @@ public class MaterialCompareWindow : EditorWindow
         }
         if (e.type != EventType.Repaint) return;
 
-        float paneW = Mathf.Max(1f, area.width / 2f - 2f);
+        bool two = TwoPreviews;
+        float paneW = Mathf.Max(1f, two ? area.width / 2f - 2f : area.width);
         var left = new Rect(area.x, area.y, paneW, area.height);
         var right = new Rect(left.xMax + 4f, area.y, paneW, area.height);
+        var leftName = WholeAvatar ? MainAvatar.name : "Original";
         Draw(left, false);
+        GUI.Label(new Rect(left.x + 6, left.y + 4, 260, 20), leftName, EditorStyles.whiteBoldLabel);
+        if (!two) return;
         Draw(right, true);
-        GUI.Label(new Rect(left.x + 6, left.y + 4, 260, 20), WholeAvatar ? sourceAvatar.name : "Original", EditorStyles.whiteBoldLabel);
         GUI.Label(new Rect(right.x + 6, right.y + 4, 260, 20), WholeAvatar ? targetAvatar.name : "Converted", EditorStyles.whiteBoldLabel);
     }
 
@@ -1382,13 +1628,22 @@ public class MaterialCompareWindow : EditorWindow
 
     void Submit(Bounds bounds, bool useConverted)
     {
-        var avatar = WholeAvatar ? (useConverted ? targetAvatar : sourceAvatar) : null;
+        var turn = Quaternion.Euler(-orbit.y, -orbit.x + 180, 0);
+        if (SpherePreview)
+        {
+            var shown = useConverted ? converted : original;
+            var spin = Matrix4x4.Rotate(turn) * Matrix4x4.Translate(-bounds.center);
+            if (shown)
+                for (int i = 0; i < PlainMesh.subMeshCount; i++) preview.DrawMesh(PlainMesh, spin, shown, i);
+            return;
+        }
+
+        var avatar = WholeAvatar ? (useConverted ? targetAvatar : MainAvatar) : null;
         var list = avatar
             ? avatar.GetComponentsInChildren<Renderer>().Where(r => r.enabled).ToArray()
             : new[] { target };
         var root = RootOf(avatar, target);
         var toRoot = Matrix4x4.TRS(root.position, root.rotation, Vector3.one).inverse;
-        var turn = Quaternion.Euler(-orbit.y, -orbit.x + 180, 0);
         var view = Matrix4x4.Rotate(turn) * Matrix4x4.Translate(-bounds.center) * toRoot;
 
         foreach (var renderer in list)
@@ -1399,10 +1654,12 @@ public class MaterialCompareWindow : EditorWindow
                 ? Matrix4x4.TRS(renderer.transform.position, renderer.transform.rotation, Vector3.one)
                 : renderer.transform.localToWorldMatrix;
             var materials = renderer.sharedMaterials;
+            // A single mesh wearing neither material shows the compared one everywhere.
+            bool wearsNeither = !avatar && !materials.Any(x => x == original || x == converted);
             for (int i = 0; i < mesh.subMeshCount && i < materials.Length; i++)
             {
                 var m = materials[i];
-                if (!avatar && (m == original || m == converted)) m = useConverted ? converted : original;
+                if (!avatar && (wearsNeither || m == original || m == converted)) m = useConverted ? converted : original;
                 if (m) preview.DrawMesh(mesh, view * world, m, i);
             }
         }
@@ -1467,21 +1724,180 @@ public class MaterialCompareWindow : EditorWindow
         return true;
     }
 
+    // Hibiki on/off property, the prefix of its settings, and the source toggles that drive it.
+    static readonly string[][] Features =
+    {
+        new[] { "_Emission4On", "_Emission4", "_EnableEmission3" },
+        new[] { "_Emission3On", "_Emission3", "_EnableEmission2" },
+        new[] { "_Emission2On", "_Emission2", "_UseEmission2nd", "_EnableEmission1" },
+        new[] { "_EmissionOn", "_Emission", "_UseEmission", "_EnableEmission" },
+        new[] { "_Matcap2On", "_Matcap2", "_UseMatCap2nd", "_Matcap2Enable" },
+        new[] { "_Matcap1On", "_Matcap1", "_UseMatCap", "_MatcapEnable" },
+        new[] { "_Rim1On", "_Rim1", "_UseRim", "_EnableRimLighting" },
+        new[] { "_Decal1On", "_Decal1", "_DecalEnabled" },
+        new[] { "_Decal2On", "_Decal2", "_DecalEnabled1" },
+        new[] { "_Decal3On", "_Decal3", "_DecalEnabled2" },
+        new[] { "_Decal4On", "_Decal4", "_DecalEnabled3" },
+        new[] { "_OutlineOn", "_Outline", "_EnableOutlines" }
+    };
+
+    static string[] FeatureOf(string dest) =>
+        Features.FirstOrDefault(f => dest != null && dest.StartsWith(f[1], StringComparison.OrdinalIgnoreCase));
+
+    static bool SourceHasOn(Material source, string[] feature) =>
+        feature.Skip(2).Any(t => Has(source, t) && Group(TypeOf(source, t)) == "number" && Read(source, t) != "0");
+
+    static IEnumerable<string> ToggleKeywords(Material m, string prop)
+    {
+        foreach (var attribute in m.shader.GetPropertyAttributes(m.shader.FindPropertyIndex(prop)))
+        {
+            if (attribute == "Toggle") yield return prop.ToUpperInvariant() + "_ON";
+            else if (attribute.StartsWith("Toggle(")) yield return attribute.Substring(7).TrimEnd(')');
+        }
+    }
+
+    // Hibiki strips a feature while HIBIKI_LEFT_OUT_<property name> is enabled.
+    static IEnumerable<string> LeftOutKeywords(Material m, string prop)
+    {
+        var wanted = "HIBIKI_LEFT_OUT_" + prop.TrimStart('_');
+        return m.shaderKeywords.Where(k => string.Equals(k, wanted, StringComparison.OrdinalIgnoreCase));
+    }
+
+    static bool IsSwitch(Material m, string prop) => prop.EndsWith("On") && Has(m, prop) && Group(TypeOf(m, prop)) == "number";
+
+    // Keeps shader keywords in step with an on/off property. Without this a feature
+    // can read as enabled and still not render.
+    static void SyncToggle(Material m, string prop)
+    {
+        if (!IsSwitch(m, prop)) return;
+        bool on = Read(m, prop) != "0";
+        foreach (var keyword in ToggleKeywords(m, prop).Where(k => Declares(m.shader, k)).ToList())
+            if (on) m.EnableKeyword(keyword); else m.DisableKeyword(keyword);
+        if (!on) return;
+        foreach (var keyword in LeftOutKeywords(m, prop).ToList()) m.DisableKeyword(keyword);
+    }
+
+    static bool Declares(Shader shader, string keyword) => shader.keywordSpace.keywordNames.Contains(keyword);
+
+    static void SyncAllToggles(Material m)
+    {
+        for (int i = 0; i < m.shader.GetPropertyCount(); i++) SyncToggle(m, m.shader.GetPropertyName(i));
+    }
+
+    class KeywordIssue { public string prop, message; }
+    List<KeywordIssue> keywordIssues = new List<KeywordIssue>();
+
+    // Features that are switched on but will not render because of their keywords.
+    static List<KeywordIssue> FindKeywordIssues(Material m)
+    {
+        var issues = new List<KeywordIssue>();
+        if (!m || !m.shader) return issues;
+        for (int i = 0; i < m.shader.GetPropertyCount(); i++)
+        {
+            var prop = m.shader.GetPropertyName(i);
+            if (!IsSwitch(m, prop) || Read(m, prop) == "0") continue;
+            foreach (var keyword in ToggleKeywords(m, prop).Where(k => Declares(m.shader, k)))
+                if (!m.IsKeywordEnabled(keyword))
+                    issues.Add(new KeywordIssue { prop = prop, message = $"{prop} is on, but keyword {keyword} is missing." });
+            foreach (var keyword in LeftOutKeywords(m, prop))
+                issues.Add(new KeywordIssue { prop = prop, message = $"{prop} is on, but {keyword} strips it." });
+        }
+        return issues;
+    }
+
+    void FixKeywords()
+    {
+        if (!CanWrite(converted)) return;
+        Undo.RecordObject(converted, "Fix material keywords");
+        foreach (var issue in keywordIssues) SyncToggle(converted, issue.prop);
+        EditorUtility.SetDirty(converted);
+        Repaint();
+    }
+
+    static void Badge(Rect slot, string icon, int count, string tooltip)
+    {
+        if (count == 0) return;
+        const float size = 16;
+        var image = EditorGUIUtility.IconContent(icon).image;
+        var iconRect = new Rect(slot.x, Mathf.Round(slot.center.y - size / 2), size, size);
+        if (image) GUI.DrawTexture(iconRect, image, ScaleMode.ScaleToFit);
+        var style = new GUIStyle(EditorStyles.miniBoldLabel)
+        {
+            alignment = TextAnchor.MiddleLeft,
+            padding = new RectOffset(0, 0, 0, 0),
+            margin = new RectOffset(0, 0, 0, 0)
+        };
+        GUI.Label(new Rect(iconRect.xMax + 3, slot.y, slot.width - size - 3, slot.height), count.ToString(), style);
+        GUI.Label(slot, new GUIContent("", tooltip));
+    }
+
+    void DrawSectionHeader(string key, List<Row> list, bool open)
+    {
+        const float buttonWidth = 100, slotWidth = 46;
+        var bar = GUILayoutUtility.GetRect(0, 22, GUILayout.ExpandWidth(true));
+        if (Event.current.type == EventType.Repaint) EditorStyles.toolbar.Draw(bar, false, false, false, false);
+
+        // Fixed columns from the right, so the badges line up between sections.
+        var button = new Rect(bar.xMax - buttonWidth, bar.y, buttonWidth, bar.height);
+        var keywords = new Rect(button.x - slotWidth, bar.y, slotWidth, bar.height);
+        var gaps = new Rect(keywords.x - slotWidth, bar.y, slotWidth, bar.height);
+        var differs = new Rect(gaps.x - slotWidth, bar.y, slotWidth, bar.height);
+        var foldout = new Rect(bar.x + 14, bar.y + (bar.height - EditorGUIUtility.singleLineHeight) / 2,
+            Mathf.Max(0, differs.x - bar.x - 18), EditorGUIUtility.singleLineHeight);
+
+        bool now = EditorGUI.Foldout(foldout, open, $"{key} ({list.Count})", true);
+        if (now != open) { if (now) collapsed.Remove(key); else collapsed.Add(key); }
+
+        Badge(differs, "console.warnicon.sml", list.Count(r => r.status == Status.Differs), "Values that differ");
+        Badge(gaps, "console.erroricon.sml", list.Count(r => r.status == Status.NoMatch), "Namespace gaps: no matching setting");
+        Badge(keywords, "console.erroricon.sml", keywordIssues.Count(k => Section(k.prop) == key), "Missing keywords");
+
+        if (CanWrite(converted) && GUI.Button(button, "Copy Differing", EditorStyles.toolbarButton))
+        {
+            var differing = list.Where(r => r.status == Status.Differs && Compatible(r.name, r.dest)).ToList();
+            EditorApplication.delayCall += () => CopyMany(key, differing);
+        }
+    }
+
+    // Turns a feature on in the converted material when the source has it on.
+    static void TurnOn(Material source, Material to, string[] feature)
+    {
+        if (feature == null || !Has(to, feature[0]) || !SourceHasOn(source, feature)) return;
+        Write(to, feature[0], "1");
+        SyncToggle(to, feature[0]);
+    }
+
+    static bool CopyValue(Material from, string source, Material to, string dest)
+    {
+        if (TypeOf(from, source) != ShaderPropertyType.Texture) return Write(to, dest, Read(from, source));
+        to.SetTexture(dest, from.GetTexture(source));
+        return true;
+    }
+
     bool HasExplicitMap(string source) =>
         overrides.ContainsKey(source) || map.ContainsKey(source);
+
+    // The dictionary wins, unless the shader has no property by that name.
+    string Mapped(string source, Shader shader)
+    {
+        if (map.TryGetValue(source, out var name) && shader.FindPropertyIndex(name) >= 0) return name;
+        if (builtIn.TryGetValue(source, out name) && shader.FindPropertyIndex(name) >= 0) return name;
+        return null;
+    }
 
     string TargetName(string source, Material referenceTarget = null)
     {
         if (overrides.TryGetValue(source, out var chosen)) return chosen;
         if (referenceTarget != null)
         {
-            if (map.TryGetValue(source, out var mapped) && Has(referenceTarget, mapped)) return mapped;
+            var mapped = Mapped(source, referenceTarget.shader);
+            if (mapped != null) return mapped;
             if (Has(referenceTarget, source)) return source;
         }
         else if (selectedTargetShader != null)
         {
-            int mIdx = map.TryGetValue(source, out var mapped) ? selectedTargetShader.FindPropertyIndex(mapped) : -1;
-            if (mIdx >= 0) return mapped;
+            var mapped = Mapped(source, selectedTargetShader);
+            if (mapped != null) return mapped;
             if (selectedTargetShader.FindPropertyIndex(source) >= 0) return source;
         }
         return "";
@@ -1513,9 +1929,11 @@ public class MaterialCompareWindow : EditorWindow
     void EditValue(string dest)
     {
         if (!converted) return;
+        bool writable = CanWrite(converted);
         EditorGUI.BeginChangeCheck();
-        var value = ValueField(converted, dest);
-        if (!EditorGUI.EndChangeCheck()) return;
+        object value;
+        using (new EditorGUI.DisabledScope(!writable)) value = ValueField(converted, dest);
+        if (!EditorGUI.EndChangeCheck() || !writable) return;
 
         var type = TypeOf(converted, dest);
         Undo.RecordObject(converted, "Edit material setting");
@@ -1524,16 +1942,22 @@ public class MaterialCompareWindow : EditorWindow
         else if (type == ShaderPropertyType.Vector) converted.SetVector(dest, (Vector4)value);
         else if (type == ShaderPropertyType.Int) converted.SetInteger(dest, (int)value);
         else converted.SetFloat(dest, (float)value);
+        SyncToggle(converted, dest);
         EditorUtility.SetDirty(converted);
         InvalidateRows();
     }
 
+    static bool IsEditorMarker(string n) => n.StartsWith("m_") || n.StartsWith("s_");
+
     static string Section(string n)
     {
-        if (n.StartsWith("_Outline")) return "Outline";
+        if (n.StartsWith("_Use")) n = "_" + n.Substring(4);
+        else if (n.StartsWith("_Enable")) n = "_" + n.Substring(7);
+        if (n.StartsWith("_Decal") || n.StartsWith("_Detail")) return "Details and decals";
+        if (n.StartsWith("_Outline") || n == "_LineColor" || n == "_LineWidth") return "Outline";
         if (n.StartsWith("_Shadow")) return "Shadows";
         if (n.StartsWith("_Rim")) return "Rim light";
-        if (n.StartsWith("_MatCap")) return "MatCap";
+        if (n.StartsWith("_MatCap", StringComparison.OrdinalIgnoreCase)) return "MatCap";
         if (n.StartsWith("_Emission")) return "Emission";
         if (n.StartsWith("_Glitter")) return "Glitter";
         if (n.StartsWith("_Bump")) return "Normal maps";
@@ -1605,7 +2029,17 @@ public class MaterialCompareWindow : EditorWindow
         return Status.Matched;
     }
 
-    string IgnoreKey => "MatCompare.ignored." + original.shader.name;
+    // Each locked Poiyomi material gets its own shader name, so drop that last part
+    // to make ignored settings carry over between materials.
+    string IgnoreKey
+    {
+        get
+        {
+            var name = original.shader.name;
+            if (name.StartsWith("Hidden/Locked/")) name = name.Substring(0, name.LastIndexOf('/'));
+            return "MatCompare.ignored." + name;
+        }
+    }
 
     void SaveIgnored()
     {
@@ -1649,6 +2083,7 @@ public class MaterialCompareWindow : EditorWindow
         for (int i = 0; i < shader.GetPropertyCount(); i++)
         {
             var name = shader.GetPropertyName(i);
+            if (IsEditorMarker(name)) continue;
             var label = Label(shader, i);
             var propType = shader.GetPropertyType(i);
             if (search.Length > 0 && (name + " " + label).IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) continue;
@@ -1656,7 +2091,8 @@ public class MaterialCompareWindow : EditorWindow
             bool featOff = FeatureOff(name);
             bool isDef = IsDefault(name);
             if (hideUnused && featOff) continue;
-            if (hideDefaults && isDef) continue;
+            var feature = FeatureOf(TargetName(name, converted));
+            if (hideDefaults && isDef && !(feature != null && SourceHasOn(original, feature))) continue;
 
             var dest = TargetName(name, converted);
             bool suggested = false;
@@ -1702,35 +2138,32 @@ public class MaterialCompareWindow : EditorWindow
     void DrawProperties()
     {
         string targetShaderLabel = converted && converted.shader ? converted.shader.name : (selectedTargetShader ? selectedTargetShader.name : "<none>");
-        float half = Mathf.Max(140f, (position.width - 104) / 2f);
+        float half = Mathf.Max(140f, (position.width - 124) / 2f);
         using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
         {
             GUILayout.Label($"Source: {original.shader.name}", EditorStyles.miniBoldLabel, GUILayout.Width(half + 52));
             GUILayout.Label($"Target: {targetShaderLabel}", EditorStyles.miniBoldLabel);
         }
 
-        scroll = EditorGUILayout.BeginScrollView(scroll);
+        if (converted && !CanWrite(converted))
+            EditorGUILayout.HelpBox($"{converted.name} is a source material or not a Hibiki material, so it is read-only here.", MessageType.Warning);
+
+        if (keywordIssues.Count > 0)
+        {
+            EditorGUILayout.HelpBox("Missing keywords:\n" + string.Join("\n", keywordIssues.Select(k => k.message)), MessageType.Error);
+            if (CanWrite(converted) && GUILayout.Button("Fix Keywords")) EditorApplication.delayCall += FixKeywords;
+        }
+
         if (rows.Count == 0)
             EditorGUILayout.HelpBox("No properties match the active filter board.", MessageType.Info);
 
         foreach (var section in rows.GroupBy(r => r.section))
         {
             bool open = !collapsed.Contains(section.Key);
-            using (new EditorGUILayout.HorizontalScope(SectionHeaderStyle))
-            {
-                bool now = EditorGUILayout.Foldout(open, $"{section.Key} ({section.Count()})", true);
-                if (now != open) { if (now) collapsed.Remove(section.Key); else collapsed.Add(section.Key); }
-                if (converted && GUILayout.Button("Copy Differing", EditorStyles.toolbarButton, GUILayout.Width(96)))
-                {
-                    var list = section.Where(r => r.status == Status.Differs && Compatible(r.name, r.dest)).ToList();
-                    var title = section.Key;
-                    EditorApplication.delayCall += () => CopyMany(title, list);
-                }
-            }
+            DrawSectionHeader(section.Key, section.ToList(), open);
             if (!open) continue;
             foreach (var row in section) DrawRow(row, half);
         }
-        EditorGUILayout.EndScrollView();
     }
 
     void DrawRow(Row row, float half)
@@ -1738,7 +2171,7 @@ public class MaterialCompareWindow : EditorWindow
         if (!Has(original, row.name)) return;
         var dest = row.dest;
         bool exists = converted && Has(converted, dest);
-        bool canCopy = converted && Compatible(row.name, dest);
+        bool canCopy = CanWrite(converted) && Compatible(row.name, dest);
 
         EditorGUIUtility.labelWidth = 54;
         using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
@@ -1801,7 +2234,8 @@ public class MaterialCompareWindow : EditorWindow
                 }
 
                 if (exists) EditValue(dest);
-                else EditorGUILayout.LabelField("Value", converted ? "no matching setting" : "export/assign converted mat");
+                else if (converted) EditorGUILayout.HelpBox("Namespace gap: no matching setting.", MessageType.Error);
+                else EditorGUILayout.LabelField("Value", "export/assign converted mat");
             }
         }
         EditorGUIUtility.labelWidth = 0;
@@ -1834,9 +2268,11 @@ public class MaterialCompareWindow : EditorWindow
 
     void Copy(string source, string dest)
     {
-        if (!converted || !Compatible(source, dest)) return;
+        if (!CanWrite(converted) || !Compatible(source, dest)) return;
         Undo.RecordObject(converted, "Copy material setting");
-        Write(converted, dest, Read(original, source));
+        CopyValue(original, source, converted, dest);
+        SyncToggle(converted, dest);
+        TurnOn(original, converted, FeatureOf(dest));
         if (TypeOf(original, source) == ShaderPropertyType.Texture)
         {
             converted.SetTextureScale(dest, original.GetTextureScale(source));
@@ -1867,7 +2303,7 @@ public class MaterialCompareWindow : EditorWindow
 
         var allMatSlots = new List<MaterialIssueEntry>();
         var matIssues = new List<MaterialIssueEntry>();
-        foreach (var p in pairs)
+        foreach (var p in tab == Tab.Avatars ? pairs : new List<Pair>())
         {
             var dstRenderer = p.targetRenderer ? p.targetRenderer : Counterpart(p.renderer);
             var dstMat = OnTarget(p) ?? p.to;
@@ -1908,6 +2344,7 @@ public class MaterialCompareWindow : EditorWindow
             for (int i = 0; i < srcShader.GetPropertyCount(); i++)
             {
                 string propName = srcShader.GetPropertyName(i);
+                if (IsEditorMarker(propName)) continue;
                 string propLabel = Label(srcShader, i);
                 ShaderPropertyType propType = srcShader.GetPropertyType(i);
                 bool isDef = IsDefault(propName);
@@ -2047,6 +2484,68 @@ public class MaterialCompareWindow : EditorWindow
         EditorUtility.RevealInFinder(logPath);
     }
 
+    [System.Serializable] class ShaderPropertyRecord { public string name, label, type; }
+    [System.Serializable] class ShaderRecord { public string shader, path; public string[] keywords; public ShaderPropertyRecord[] properties; }
+    [System.Serializable] class ShaderDictionary { public string builtAtUtc; public ShaderRecord[] shaders; }
+
+    // Logs the keywords and properties of every shader in the project.
+    // The hand-edited ShaderNamespaceDictionary.json is left alone.
+    void BuildDictionary()
+    {
+        RefreshShaderList();
+        var records = new List<ShaderRecord>();
+        var text = new StringBuilder();
+        var failed = new List<string>();
+        try
+        {
+            for (int n = 0; n < cachedProjectShaders.Count; n++)
+            {
+                var shader = cachedProjectShaders[n];
+                if (!shader) continue;
+                if (EditorUtility.DisplayCancelableProgressBar("Build Dictionary", shader.name, (float)n / cachedProjectShaders.Count))
+                    return;
+                try
+                {
+                    var record = new ShaderRecord
+                    {
+                        shader = shader.name,
+                        path = AssetDatabase.GetAssetPath(shader),
+                        keywords = shader.keywordSpace.keywordNames.OrderBy(k => k).ToArray(),
+                        properties = Enumerable.Range(0, shader.GetPropertyCount()).Select(i => new ShaderPropertyRecord
+                        {
+                            name = shader.GetPropertyName(i),
+                            label = shader.GetPropertyDescription(i),
+                            type = shader.GetPropertyType(i).ToString()
+                        }).ToArray()
+                    };
+                    records.Add(record);
+                    text.AppendLine($"=== {record.shader} ({record.keywords.Length} keywords) ===");
+                    foreach (var keyword in record.keywords) text.AppendLine(keyword);
+                    text.AppendLine();
+                }
+                catch (Exception e)
+                {
+                    failed.Add($"{shader.name}: {e.Message}");
+                }
+            }
+
+            var folder = Path.Combine("ShaderCompare", "Dictionary");
+            Directory.CreateDirectory(folder);
+            foreach (var problem in failed) text.AppendLine("FAILED " + problem);
+            var logPath = Path.Combine(folder, "shader_keywords.txt");
+            var utf8 = new UTF8Encoding(false);
+            File.WriteAllText(logPath, text.ToString(), utf8);
+            var dictionary = new ShaderDictionary { builtAtUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture), shaders = records.ToArray() };
+            File.WriteAllText(Path.Combine(folder, "shader_dictionary.json"), JsonUtility.ToJson(dictionary, true), utf8);
+            Debug.Log($"Build Dictionary: logged {records.Count} shaders, {failed.Count} failed. {logPath}");
+            EditorUtility.RevealInFinder(logPath);
+        }
+        finally
+        {
+            EditorUtility.ClearProgressBar();
+        }
+    }
+
     void Export()
     {
         var folder = Path.Combine("ShaderCompare", original.name);
@@ -2071,14 +2570,19 @@ public class MaterialCompareWindow : EditorWindow
             for (int i = 0; i < shader.GetPropertyCount(); i++)
                 text.AppendLine($"{shader.GetPropertyName(i)} | {shader.GetPropertyDescription(i)}");
         }
+        if (converted)
+        {
+            text.AppendLine("\nEnabled keywords on converted material:");
+            foreach (var keyword in converted.shaderKeywords.OrderBy(k => k)) text.AppendLine(keyword);
+        }
         File.WriteAllText(Path.Combine(folder, "settings.txt"), text.ToString());
 
-        if (target || WholeAvatar)
+        if (target || WholeAvatar || SpherePreview)
         {
             Bounds bounds = Frame();
             Setup(bounds);
             SaveImage(bounds, false, Path.Combine(folder, "original.png"));
-            SaveImage(bounds, true, Path.Combine(folder, "hibiki.png"));
+            if (TwoPreviews) SaveImage(bounds, true, Path.Combine(folder, "hibiki.png"));
         }
         EditorUtility.RevealInFinder(Path.Combine(folder, "settings.txt"));
     }
@@ -2095,7 +2599,7 @@ public class MaterialCompareWindow : EditorWindow
 
     void LoadChanges()
     {
-        if (!converted) return;
+        if (!CanWrite(converted)) return;
         var path = EditorUtility.OpenFilePanel("Changes for the converted material", "", "json");
         if (string.IsNullOrEmpty(path)) return;
         var file = JsonUtility.FromJson<ChangeFile>(File.ReadAllText(path));
@@ -2108,7 +2612,10 @@ public class MaterialCompareWindow : EditorWindow
 
         Undo.RecordObject(converted, "Apply material changes");
         foreach (var c in valid)
+        {
             if (!Write(converted, c.property, c.value)) Debug.LogWarning($"Could not set {c.property} to {c.value}");
+            else SyncToggle(converted, c.property);
+        }
         EditorUtility.SetDirty(converted);
         InvalidateRows();
     }
