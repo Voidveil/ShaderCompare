@@ -17,13 +17,29 @@ public static class ShaderNamespaceRegistry
     }
 
     [Serializable] class Wrapper { public List<MappingEntry> Items; }
-    static string JsonPath => Path.Combine(Application.dataPath, "Shader Helper/Settings/ShaderNamespaceDictionary.json");
+    static string JsonPath
+    {
+        get
+        {
+            const string file = "ShaderNamespaceDictionary.json";
+            string canonical = Path.Combine(Application.dataPath, "Shader Helper/Editor", file);
+            if (File.Exists(canonical)) return canonical;
+            string legacy = Path.Combine(Application.dataPath, "Shader Helper/Settings", file);
+            if (File.Exists(legacy)) return legacy;
+            string asset = AssetDatabase.FindAssets("ShaderNamespaceDictionary")
+                .Select(AssetDatabase.GUIDToAssetPath)
+                .FirstOrDefault(path => path.StartsWith("Assets/", StringComparison.Ordinal) && Path.GetFileName(path) == file);
+            return asset == null ? canonical : Path.Combine(Application.dataPath, asset.Substring("Assets/".Length));
+        }
+    }
     static List<MappingEntry> _map;
     public static List<MappingEntry> Map { get { if (_map == null) Load(); return _map; } }
 
     public static void Save()
     {
-        File.WriteAllText(JsonPath, JsonUtility.ToJson(new Wrapper { Items = Map }, true));
+        string path = JsonPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        File.WriteAllText(path, JsonUtility.ToJson(new Wrapper { Items = Map }, true));
         AssetDatabase.Refresh();
     }
 
@@ -76,9 +92,10 @@ public static class ShaderNamespaceRegistry
 
     public static void Load()
     {
-        if (File.Exists(JsonPath))
+        string path = JsonPath;
+        if (File.Exists(path))
         {
-            var w = JsonUtility.FromJson<Wrapper>(File.ReadAllText(JsonPath));
+            var w = JsonUtility.FromJson<Wrapper>(File.ReadAllText(path));
             if (w != null && w.Items != null && w.Items.Count > 0) { _map = w.Items; return; }
         }
         ResetDefaults();
@@ -87,8 +104,17 @@ public static class ShaderNamespaceRegistry
     public static string ResolveSource(Material m, MappingEntry e) =>
         m.HasProperty(e.Poiyomi) ? e.Poiyomi : (m.HasProperty(e.LilToon) ? e.LilToon : (m.HasProperty(e.Hibiki) ? e.Hibiki : ""));
 
+    public static int FamilyOf(Shader shader)
+    {
+        string name = shader.name;
+        if (name.IndexOf("Poiyomi", StringComparison.OrdinalIgnoreCase) >= 0) return 0;
+        if (name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0) return 1;
+        if (name.IndexOf("Hibiki", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
+        return -1;
+    }
+
     public static string ResolveTarget(int targetFamily, MappingEntry e) =>
-        targetFamily == 0 ? e.Poiyomi : (targetFamily == 1 ? e.LilToon : e.Hibiki);
+        targetFamily == 0 ? e.Poiyomi : targetFamily == 1 ? e.LilToon : targetFamily == 2 ? e.Hibiki : "";
 
     public static bool IsMappedProperty(string propName) =>
         Map.Any(x => x.Poiyomi == propName || x.LilToon == propName || x.Hibiki == propName);

@@ -7,17 +7,17 @@ SerializedObject so;SerializedProperty mp,rp;Vector2 sp;
 [MenuItem("Tools/Keegan's Shader Tools/Open Shader Tools")]public static void Open()=>GetWindow<ShaderLoggerWindow>("Keegan's Shader Tools");
 void OnEnable(){so=new(this);mp=so.FindProperty("mats");rp=so.FindProperty("roots");outDir=Path.Combine(Application.dataPath,"Shader Helper/Editor/ShaderLogs");RefreshProjectShaders();}
 int tab=0,convTarget=2,vTargetFilter=0,convShaderIdx=0,convInputMode=0,convSelIdx=0;
-List<Shader> GetAllTargetShaders(){return projShaders.Where(x=>x.shader&&!x.shader.name.StartsWith("Hidden/")&&(x.shader.name.ToLower().Contains("poiyomi")||x.shader.name.ToLower().Contains("liltoon")||x.shader.name.ToLower().Contains("hibiki"))).Select(x=>x.shader).OrderBy(s=>s.name=="Hibiki/Toon"?0:s.name=="lilToon"?1:s.name==".poiyomi/Poiyomi Toon"?2:3).ThenBy(s=>s.name.Length).ThenBy(s=>s.name).ToList();}Shader customTargetSh;GameObject convAvatar;[SerializeField]List<Material> convMats=new();Material convSrcMat,convDstMat;bool convAssistive=true,convStrugglesOnly=false;Dictionary<Material,Material> convDstMap=new();List<Material> cachedOutMats=new();string[] cachedOutNames=new string[0];string lastOutDir="";double lastCacheTime=0;GUIStyle convRichStyle,convLineStyle;
+List<Shader> GetAllTargetShaders(){return projShaders.Where(x=>x.shader&&!x.shader.name.StartsWith("Hidden/")&&(x.shader.name.ToLower().Contains("poiyomi")||x.shader.name.ToLower().Contains("liltoon")||x.shader.name.ToLower().Contains("hibiki"))).Select(x=>x.shader).OrderBy(s=>s.name.TrimStart('!')=="Hibiki/Toon"?0:s.name=="lilToon"?1:s.name==".poiyomi/Poiyomi Toon"?2:3).ThenBy(s=>s.name.Length).ThenBy(s=>s.name).ToList();}Shader customTargetSh;GameObject convAvatar;[SerializeField]List<Material> convMats=new();Material convSrcMat,convDstMat;bool convAssistive=true,convStrugglesOnly=false;Dictionary<Material,Material> convDstMap=new();List<Material> cachedOutMats=new();string[] cachedOutNames=new string[0];string lastOutDir="";double lastCacheTime=0;GUIStyle convRichStyle,convLineStyle;
 class CRow{public string p,w;public ShaderPropertyType t;}List<CRow> cR=new();List<string> cLeftLines=new(),cRightLines=new(),cInNames=new();List<Material> cInputs=new();
 Material lSrc,lDst;int lPlanCnt=-1,lMode=-1,lMatCnt=-1;bool lStrug=false;GameObject lAv;
 void BuildAssistiveCache(){cR.Clear();cLeftLines.Clear();cRightLines.Clear();var sbL=new StringBuilder();var sbR=new StringBuilder();
-if(convSrcMat){var wm=convPlan.Where(x=>x.mat==convSrcMat.name&&x.isWarn).GroupBy(x=>x.srcProp).ToDictionary(g=>g.Key,g=>g.First().warnMsg);
+if(convSrcMat){var wm=convPlan.Where(x=>x.source==convSrcMat&&x.isWarn).GroupBy(x=>x.srcProp).ToDictionary(g=>g.Key,g=>g.First().warnMsg);
 for(int i=0;i<convSrcMat.shader.GetPropertyCount();i++){string n=convSrcMat.shader.GetPropertyName(i);if(hideUiProps&&IsUiNoiseProp(n))continue;var t=convSrcMat.shader.GetPropertyType(i);bool w=wm.TryGetValue(n,out var m);if(convStrugglesOnly&&!w)continue;string v=t==ShaderPropertyType.Texture?(convSrcMat.GetTexture(n)?convSrcMat.GetTexture(n).name:"None"):Val(convSrcMat,n,t);if(t==ShaderPropertyType.Texture&&v=="None"&&!w)continue;if(w){sbL.AppendLine($"<color=#FF4C4C><b>[STRUGGLE] {n}: {v}</b></color>");sbL.AppendLine($"<color=#FF9999>  -> {m}</color>");}else sbL.AppendLine($"<b>{n}:</b> {v}");}}
-if(convDstMat){if(convSrcMat){foreach(var mi in convPlan.Where(x=>x.mat==convSrcMat.name&&x.isWarn&&(string.IsNullOrEmpty(x.dstProp)||convDstMat.shader.FindPropertyIndex(x.dstProp)<0))){sbR.AppendLine($"<color=#FF4C4C><b>[MISSING] {mi.srcProp}</b></color>");sbR.AppendLine($"<color=#FF9999>  -> {mi.warnMsg}</color>");}if(sbR.Length>0)sbR.AppendLine("");}
-var wd=convPlan.Where(x=>convSrcMat&&x.mat==convSrcMat.name&&x.isWarn&&!string.IsNullOrEmpty(x.dstProp)).GroupBy(x=>x.dstProp).ToDictionary(g=>g.Key,g=>g.First().warnMsg);
+if(convDstMat){if(convSrcMat){foreach(var mi in convPlan.Where(x=>x.source==convSrcMat&&x.isWarn&&(string.IsNullOrEmpty(x.dstProp)||convDstMat.shader.FindPropertyIndex(x.dstProp)<0))){sbR.AppendLine($"<color=#FF4C4C><b>[MISSING] {mi.srcProp}</b></color>");sbR.AppendLine($"<color=#FF9999>  -> {mi.warnMsg}</color>");}if(sbR.Length>0)sbR.AppendLine("");}
+var wd=convPlan.Where(x=>convSrcMat&&x.source==convSrcMat&&x.isWarn&&!string.IsNullOrEmpty(x.dstProp)).GroupBy(x=>x.dstProp).ToDictionary(g=>g.Key,g=>g.First().warnMsg);
 for(int i=0;i<convDstMat.shader.GetPropertyCount();i++){string n=convDstMat.shader.GetPropertyName(i);if(hideUiProps&&IsUiNoiseProp(n))continue;var t=convDstMat.shader.GetPropertyType(i);string y=wd.TryGetValue(n,out var pw)?pw:"";if(y==""&&t==ShaderPropertyType.Texture){var tx=convDstMat.GetTexture(n);if(tx&&tx.name.ToLower().Contains("mask")&&!n.ToLower().Contains("mask")&&!n.ToLower().Contains("packed"))y=$"Mask '{tx.name}' in non-mask slot '{n}'!";}if(y!="")cR.Add(new CRow{p=n,t=t,w=y});else if(!convStrugglesOnly){string v=t==ShaderPropertyType.Texture?(convDstMat.GetTexture(n)?convDstMat.GetTexture(n).name:"None"):Val(convDstMat,n,t);sbR.AppendLine($"<b>{n}:</b> {v}");}}}
 cLeftLines=sbL.ToString().Replace("\r","").Split('\n').ToList();cRightLines=sbR.ToString().Replace("\r","").Split('\n').ToList();lSrc=convSrcMat;lDst=convDstMat;lPlanCnt=convPlan.Count;lStrug=convStrugglesOnly;}
-Shader FindTargetShader(){if(customTargetSh)return customTargetSh;var fams=GetAllTargetShaders();if(fams.Count>0)return fams[Mathf.Clamp(convShaderIdx,0,fams.Count-1)];return null;}Vector2 convLeftScroll,convRightScroll;bool convBackup=true,convDebugMode=true,convAudited=false,convIssuesOnly=false;string convStatus="",convOutDir="Assets/Converted_Hibiki";Vector2 mainScroll,convScroll,dictScroll,shadScroll;float shadHeight=160f;bool dragShad=false;string dictSearch="",shadSearch="",dictStatus="";class ShadEntry{public bool sel;public Shader shader;public string path;}List<ShadEntry> projShaders=new();bool dictIssuesOnly=false,dPoi=true,dLil=true,dHib=true;class ConvItem{public bool approved=true,isWarn;public string mat,label,srcProp,dstProp,valStr,warnMsg;}List<ConvItem> convPlan=new();List<string> vLines=new();bool foldAvs=true,foldMats=true,foldShad=false,foldSet=true,foldDiff=false,foldMcp=false,vWarn=true,vTex=true,vMatcap=true,vSem=true,vKw=false,vOther=false,dirtyView=true;string previewTxt="",cachedRich="";Vector2 vScroll;
+Shader FindTargetShader(){if(customTargetSh)return customTargetSh;var fams=GetAllTargetShaders();if(fams.Count>0)return fams[Mathf.Clamp(convShaderIdx,0,fams.Count-1)];return null;}Vector2 convLeftScroll,convRightScroll;bool convBackup=true,convDebugMode=true,convAudited=false,convIssuesOnly=false;string convStatus="",convOutDir="Assets/Converted_Hibiki";Vector2 mainScroll,convScroll,dictScroll,shadScroll;float shadHeight=160f;bool dragShad=false;string dictSearch="",shadSearch="",dictStatus="";class ShadEntry{public bool sel;public Shader shader;public string path;}List<ShadEntry> projShaders=new();bool dictIssuesOnly=false,dPoi=true,dLil=true,dHib=true;class ConvItem{public bool approved=true,isWarn;public Material source;public string mat,label,srcProp,dstProp,valStr,warnMsg;}List<ConvItem> convPlan=new();List<string> vLines=new();bool foldAvs=true,foldMats=true,foldShad=false,foldSet=true,foldDiff=false,foldMcp=false,vWarn=true,vTex=true,vMatcap=true,vSem=true,vKw=false,vOther=false,dirtyView=true;string previewTxt="",cachedRich="";Vector2 vScroll;
 void OnGUI(){
 so.Update();
 EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
@@ -355,7 +355,7 @@ EditorGUILayout.BeginVertical("box");GUILayout.Label("Cross-Shader Material Conv
 convInputMode=GUILayout.Toolbar(convInputMode,new[]{"Target Avatar (All Mats)","Target Material List (+ / -)"});
 if(convInputMode==0)convAvatar=(GameObject)EditorGUILayout.ObjectField("Target Avatar",convAvatar,typeof(GameObject),true);
 else{EditorGUILayout.PropertyField(so.FindProperty("convMats"),new GUIContent("Target Materials"),true);EditorGUILayout.BeginHorizontal();if(GUILayout.Button("+ Add Selected Mats",EditorStyles.miniButton))foreach(var o in Selection.objects)if(o is Material m&&!convMats.Contains(m))convMats.Add(m);if(GUILayout.Button("Clear List",EditorStyles.miniButton,GUILayout.Width(80))){convMats.Clear();convSrcMat=null;convDstMat=null;}EditorGUILayout.EndHorizontal();}
-if(lAv!=convAvatar||lMode!=convInputMode||lMatCnt!=convMats.Count||lPlanCnt!=convPlan.Count){lAv=convAvatar;lMode=convInputMode;lMatCnt=convMats.Count;cInputs=GetConverterInputs();cInNames=cInputs.Select(x=>{int w=convPlan.Count(p=>p.mat==x.name&&p.isWarn);return w>0?$"{x.name} ({w} RED)":x.name;}).ToList();}
+if(lAv!=convAvatar||lMode!=convInputMode||lMatCnt!=convMats.Count||lPlanCnt!=convPlan.Count){lAv=convAvatar;lMode=convInputMode;lMatCnt=convMats.Count;cInputs=GetConverterInputs();cInNames=cInputs.Select(x=>{int w=convPlan.Count(p=>p.source==x&&p.isWarn);return w>0?$"{x.name} ({w} RED)":x.name;}).ToList();}
 if(cInputs.Count>0){convSelIdx=Mathf.Clamp(convSelIdx,0,cInputs.Count-1);EditorGUI.BeginChangeCheck();convSelIdx=EditorGUILayout.Popup($"Inspect Material ({cInputs.Count})",convSelIdx,cInNames.ToArray());convSrcMat=cInputs[convSelIdx];if(EditorGUI.EndChangeCheck()||convDstMat==null){if(convDstMap.TryGetValue(convSrcMat,out var mapped)&&mapped)convDstMat=mapped;else{var match=cachedOutMats.FirstOrDefault(m=>m&&m.name.StartsWith(convSrcMat.name,System.StringComparison.OrdinalIgnoreCase));if(match)convDstMat=match;}}}else convSrcMat=null;
 var allShaders=GetAllTargetShaders();
 if(allShaders.Count>0){
@@ -369,7 +369,7 @@ if(EditorGUI.EndChangeCheck()||convOutDir=="Assets/Converted_Materials")convOutD
 customTargetSh=(Shader)EditorGUILayout.ObjectField("Override Shader (Opt.)",customTargetSh,typeof(Shader),false);
 EditorGUILayout.BeginHorizontal();convOutDir=EditorGUILayout.TextField("Output Folder",convOutDir);if(GUILayout.Button("Browse",GUILayout.Width(58))){var s=EditorUtility.OpenFolderPanel("Select Output Folder",Application.dataPath,"");if(!string.IsNullOrEmpty(s)){int idx=s.IndexOf("Assets");convOutDir=idx>=0?s.Substring(idx).Replace("\\","/"):convOutDir;}}if(GUILayout.Button("Create",GUILayout.Width(55))){string dir=string.IsNullOrWhiteSpace(convOutDir)?"Assets/Converted_Materials":convOutDir.TrimEnd('/','\\');if(!dir.StartsWith("Assets"))dir="Assets/"+dir.TrimStart('/','\\');if(!AssetDatabase.IsValidFolder(dir)){Directory.CreateDirectory(Path.Combine(Directory.GetParent(Application.dataPath).FullName,dir));AssetDatabase.Refresh();}convStatus=$"Folder ready: {dir}";}EditorGUILayout.EndHorizontal();
 EditorGUILayout.BeginHorizontal();convAssistive=EditorGUILayout.ToggleLeft("Assistive Mode (Side-by-Side)",convAssistive,GUILayout.Width(205));convDebugMode=EditorGUILayout.ToggleLeft("Debug Audit",convDebugMode,GUILayout.Width(95));convBackup=EditorGUILayout.ToggleLeft("Save Copy",convBackup,GUILayout.Width(85));convStrugglesOnly=EditorGUILayout.ToggleLeft("Struggles Only",convStrugglesOnly);EditorGUILayout.EndHorizontal();
-EditorGUILayout.Space(3);EditorGUILayout.BeginHorizontal();GUI.backgroundColor=new Color(0.35f,0.72f,0.95f);if(GUILayout.Button("1. Run Pre-Conversion Audit",GUILayout.Height(26)))RunConversionAudit();GUI.backgroundColor=new Color(0.35f,0.85f,0.45f);GUI.enabled=!convDebugMode||convAudited;if(GUILayout.Button("2. Approve & Create Materials",GUILayout.Height(26))){if(!convAudited)RunConversionAudit();ExecuteConversion();}GUI.enabled=true;GUI.backgroundColor=new Color(0.95f,0.75f,0.3f);if(GUILayout.Button("3. Export Audit Report",GUILayout.Height(26),GUILayout.Width(160))){if(!convAudited)RunConversionAudit();ExportConversionAudit();}GUI.backgroundColor=Color.white;EditorGUILayout.EndHorizontal();
+EditorGUILayout.Space(3);EditorGUILayout.BeginHorizontal();GUI.backgroundColor=new Color(0.35f,0.72f,0.95f);if(GUILayout.Button("1. Run Pre-Conversion Audit",GUILayout.Height(26)))RunConversionAudit();GUI.backgroundColor=new Color(0.35f,0.85f,0.45f);GUI.enabled=!convDebugMode||convAudited;if(GUILayout.Button("2. Approve & Create Materials",GUILayout.Height(26))){ExecuteConversion();}GUI.enabled=true;GUI.backgroundColor=new Color(0.95f,0.75f,0.3f);if(GUILayout.Button("3. Export Audit Report",GUILayout.Height(26),GUILayout.Width(160))){if(!convAudited)RunConversionAudit();ExportConversionAudit();}GUI.backgroundColor=Color.white;EditorGUILayout.EndHorizontal();
 if(convStatus!="")EditorGUILayout.HelpBox(convStatus,MessageType.Info);EditorGUILayout.EndVertical();
 if(convAssistive&&(convSrcMat||convDstMat)){
 if(lSrc!=convSrcMat||lDst!=convDstMat||lPlanCnt!=convPlan.Count||lStrug!=convStrugglesOnly)BuildAssistiveCache();
@@ -385,7 +385,7 @@ if(cRightLines.Count>0){Rect rTot=GUILayoutUtility.GetRect(10,cRightLines.Count*
 EditorGUILayout.EndScrollView();}else EditorGUILayout.HelpBox("Click '2. Approve & Create Materials' to generate Target Material.",MessageType.None);EditorGUILayout.EndVertical();EditorGUILayout.EndHorizontal();}}
 List<Material> GetConverterInputs(){
 var l=new List<Material>();
-if(convInputMode==0&&convAvatar)foreach(var r in convAvatar.GetComponentsInChildren<Renderer>(true))foreach(var m in r.sharedMaterials)if(m&&!l.Contains(m))l.Add(m);
+if(convInputMode==0&&convAvatar){foreach(var r in convAvatar.GetComponentsInChildren<Renderer>(true))foreach(var m in r.sharedMaterials)if(m&&!l.Contains(m))l.Add(m);}
 else if(convInputMode==1)l.AddRange(convMats.Where(m=>m).Distinct());
 return l;
 }
@@ -412,39 +412,265 @@ AssetDatabase.Refresh();
 convStatus=$"Exported {issues.Count} issues/gaps across {issues.GroupBy(x=>x.mat).Count()} material(s) -> Conversion_Audit_Report.txt & .csv";
 EditorUtility.RevealInFinder(txtPath);
 }
-void RunConversionAudit(){
-convPlan.Clear();convAudited=false;var list=GetConverterInputs();if(list.Count==0){convStatus="Assign a Target Avatar or Target Material above first!";return;}if(!convSrcMat)convSrcMat=list[0];
-Shader targetSh=FindTargetShader();if(!targetSh){convStatus="No matching shader found in project! Drag one into Target Shader Override.";return;}
+Shader auditedTarget;
+Dictionary<Material, Shader> auditedInputs = new();
 
-foreach(var src in list){
-if(src.shader.name.StartsWith("Hidden/Locked/"))convPlan.Add(new ConvItem{mat=src.name,isWarn=true,approved=true,label="Locked Shader",srcProp=src.shader.name,dstProp=targetSh.name,valStr="Locked",warnMsg="Locked shader—unlock first or properties may be incomplete."});
-foreach(var row in ShaderNamespaceRegistry.Map){
-string sp=ShaderNamespaceRegistry.ResolveSource(src,row);string dp=ShaderNamespaceRegistry.ResolveTarget(convTarget,row);
-if(sp==""||dp=="")continue;int idx=src.shader.FindPropertyIndex(sp);if(idx<0)continue;var t=src.shader.GetPropertyType(idx);string vStr=Val(src,sp,t);if(t==ShaderPropertyType.Texture&&vStr=="None")continue;
-bool miss=targetSh.FindPropertyIndex(dp)<0;bool isMask=t==ShaderPropertyType.Texture&&row.Label.Contains("Mask");bool shift=(sp=="_Matcap2Enable"&&dp=="_Matcap2On")||(sp=="_EnableEmission1"&&dp=="_Emission2On");
-string warn=miss?$"Target lacks '{dp}'":shift?"Index shift (0-based -> 1-based layer)":isMask?"Verify mask channel (R/G/B/A) & sRGB/Linear":"";
-convPlan.Add(new ConvItem{mat=src.name,isWarn=warn!="",approved=!miss,label=row.Label,srcProp=sp,dstProp=dp,valStr=vStr,warnMsg=warn});
+void RunConversionAudit()
+{
+    convPlan.Clear();
+    convAudited = false;
+    lSrc = null;
+    lPlanCnt = -1;
+    var inputs = GetConverterInputs();
+    var target = FindTargetShader();
+    if (inputs.Count == 0 || !target)
+    {
+        convStatus = "Assign source materials and a target shader before auditing.";
+        return;
+    }
+
+    auditedTarget = target;
+    auditedInputs = inputs.ToDictionary(material => material, material => material.shader);
+    int targetFamily = ShaderNamespaceRegistry.FamilyOf(target);
+    var preview = new Material(target);
+    string targetRenderType = preview.GetTag("RenderType", false, "Opaque");
+    DestroyImmediate(preview);
+    foreach (var source in inputs)
+    {
+        var shader = source.shader;
+        if (shader.name.StartsWith("Hidden/Locked/", System.StringComparison.OrdinalIgnoreCase))
+        {
+            AddConversionItem(source, "Locked Shader", shader.name, "", "", "Unlock this material before conversion.");
+            continue;
+        }
+
+        if (shader != target && source.GetTag("RenderType", false, "Opaque") != targetRenderType)
+            AddConversionItem(source, "Render Type", "", "RenderType", targetRenderType,
+                "Target shader defaults to a different render type. Check its rendering mode and alpha behavior.");
+
+        int sourceFamily = ShaderNamespaceRegistry.FamilyOf(shader);
+        var rows = ShaderNamespaceRegistry.Map
+            .Where(row => !string.IsNullOrWhiteSpace(ShaderNamespaceRegistry.ResolveTarget(sourceFamily, row)))
+            .ToLookup(row => ShaderNamespaceRegistry.ResolveTarget(sourceFamily, row));
+        var claimed = new HashSet<string>();
+        for (int index = 0; index < shader.GetPropertyCount(); index++)
+        {
+            string property = shader.GetPropertyName(index);
+            if (IsUiNoiseProp(property)) continue;
+            var type = shader.GetPropertyType(index);
+            if (type == ShaderPropertyType.Texture && !source.GetTexture(property)) continue;
+
+            var candidates = rows[property]
+                .Select(row => (property: ShaderNamespaceRegistry.ResolveTarget(targetFamily, row), label: row.Label))
+                .Where(row => !string.IsNullOrWhiteSpace(row.property))
+                .ToList();
+            if (sourceFamily == targetFamily || sourceFamily < 0 || targetFamily < 0)
+                candidates.Insert(0, (property, property));
+
+            var match = candidates.FirstOrDefault(row => CompatibleProperty(source, index, target, row.property));
+            if (match.property == null)
+            {
+                if (ConversionValueIsSet(source, index, property, type))
+                    AddConversionItem(source, candidates.FirstOrDefault().label ?? property, "", property,
+                        Val(source, property, type), "No compatible destination property.");
+                continue;
+            }
+            if (!claimed.Add(match.property))
+            {
+                if (ConversionValueIsSet(source, index, property, type))
+                    AddConversionItem(source, match.label, "", property, Val(source, property, type),
+                        $"Another source property already maps to {match.property}.");
+                continue;
+            }
+
+            string warning = "";
+            if (MaterialCompareWindow.IsSaturationTransfer(property, match.property))
+                warning = "Transfers global saturation only. Check color-adjust masks and other color controls separately.";
+            if (type == ShaderPropertyType.Texture && sourceFamily != targetFamily)
+            {
+                if (match.label.IndexOf("mask", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    warning = "Verify mask channels and blending in the target preview.";
+                if ((target.GetPropertyFlags(target.FindPropertyIndex(match.property)) & ShaderPropertyFlags.NoScaleOffset) != 0 &&
+                    (source.GetTextureScale(property) != Vector2.one || source.GetTextureOffset(property) != Vector2.zero))
+                    warning += " Target slot may ignore tiling and offset.";
+            }
+            AddConversionItem(source, match.label, match.property, property, Val(source, property, type), warning.Trim());
+        }
+    }
+
+    ShaderAIStateExporter.WriteState(inputs, outDir);
+    convAudited = true;
+    convStatus = $"Audit complete. {convPlan.Count(item => item.approved)} properties ready, {convPlan.Count(item => item.isWarn)} to review.";
 }
-for(int i=0;i<src.shader.GetPropertyCount();i++){string n=src.shader.GetPropertyName(i);if(src.shader.GetPropertyType(i)==ShaderPropertyType.Texture&&src.GetTexture(n)!=null&&!ShaderNamespaceRegistry.IsMappedProperty(n)&&!n.StartsWith("_PackedArray"))convPlan.Add(new ConvItem{mat=src.name,isWarn=true,approved=false,label="Unmapped Texture/Mask",srcProp=n,dstProp="(None)",valStr=src.GetTexture(n).name,warnMsg="No direct match in target shader."});}
-}if(targetSh!=null)foreach(var src in list)for(int pi=0;pi<src.shader.GetPropertyCount();pi++){string spn=src.shader.GetPropertyName(pi);if(IsUiNoiseProp(spn))continue;var spt=src.shader.GetPropertyType(pi);if(spt==ShaderPropertyType.Texture&&src.GetTexture(spn)==null)continue;if((spt==ShaderPropertyType.Float||spt==ShaderPropertyType.Range)&&Mathf.Approximately(src.GetFloat(spn),src.shader.GetPropertyDefaultFloatValue(pi)))continue;if((spt==ShaderPropertyType.Color||spt==ShaderPropertyType.Vector)&&src.GetVector(spn)==src.shader.GetPropertyDefaultVectorValue(pi))continue;if(spt==ShaderPropertyType.Int&&src.GetInt(spn)==src.shader.GetPropertyDefaultIntValue(pi))continue;var dr=ShaderNamespaceRegistry.Map.FirstOrDefault(r=>r.Poiyomi==spn||r.LilToon==spn||r.Hibiki==spn);if(dr==null)convPlan.Add(new ConvItem{mat=src.name,isWarn=true,approved=false,label="UNMAPPED NAMESPACE",srcProp=spn,dstProp="",warnMsg=$"Missing from Namespace Dictionary (not mapped to {targetSh.name})"});else{string dp=ShaderNamespaceRegistry.ResolveTarget(convTarget,dr);if(string.IsNullOrWhiteSpace(dp)||targetSh.FindPropertyIndex(dp)<0)convPlan.Add(new ConvItem{mat=src.name,isWarn=true,approved=false,label=dr.Label,srcProp=spn,dstProp=dp,warnMsg=$"Not implemented on target shader ({(string.IsNullOrWhiteSpace(dp)?"Dictionary [GAP]":dp+" missing")})"});}}convAudited=true;convStatus=$"Audit complete: {convPlan.Count} items ({convPlan.Count(x=>x.isWarn)} RED issues). Review & click Approve.";
+
+void AddConversionItem(Material source, string label, string destination, string property, string value, string warning)
+{
+    convPlan.Add(new ConvItem
+    {
+        source = source, mat = source.name, label = label, srcProp = property, dstProp = destination,
+        valStr = value, warnMsg = warning, isWarn = warning != "", approved = destination != ""
+    });
 }
-void ExecuteConversion(){
-var list=GetConverterInputs();Shader targetSh=FindTargetShader();if(list.Count==0||!targetSh)return;
-if(autoUnlock)UnlockMaterials(list);int count=0;
-foreach(var src in list){
-var items=convPlan.Where(x=>x.mat==src.name&&x.approved&&x.dstProp!="(None)").ToList();Material dst=src;
-if(convBackup){
-string dir=string.IsNullOrWhiteSpace(convOutDir)?"Assets/Converted_Materials":convOutDir.TrimEnd('/','\\');
-if(!dir.StartsWith("Assets"))dir="Assets/"+dir.TrimStart('/','\\');
-if(!AssetDatabase.IsValidFolder(dir)){Directory.CreateDirectory(Path.Combine(Directory.GetParent(Application.dataPath).FullName,dir));AssetDatabase.Refresh();}
-string p=AssetDatabase.GetAssetPath(src);string np=$"{dir}/{src.name}_{targetSh.name.Split('/').Last()}.mat";
-AssetDatabase.CopyAsset(p,np);dst=AssetDatabase.LoadAssetAtPath<Material>(np);
+
+static bool ConversionValueIsSet(Material material, int index, string property, ShaderPropertyType type)
+{
+    switch (type)
+    {
+        case ShaderPropertyType.Texture: return material.GetTexture(property) != null;
+        case ShaderPropertyType.Int: return material.GetInt(property) != material.shader.GetPropertyDefaultIntValue(index);
+        case ShaderPropertyType.Color: return (Vector4)material.GetColor(property) != material.shader.GetPropertyDefaultVectorValue(index);
+        case ShaderPropertyType.Vector: return material.GetVector(property) != material.shader.GetPropertyDefaultVectorValue(index);
+        default: return !Mathf.Approximately(material.GetFloat(property), material.shader.GetPropertyDefaultFloatValue(index));
+    }
 }
-Undo.RecordObject(dst,"Convert Shader");var vals=new Dictionary<string,object>();
-foreach(var it in items){if(!src.HasProperty(it.srcProp))continue;int idx=src.shader.FindPropertyIndex(it.srcProp);var t=src.shader.GetPropertyType(idx);vals[it.dstProp]=t==ShaderPropertyType.Texture?(object)src.GetTexture(it.srcProp):t==ShaderPropertyType.Color?src.GetColor(it.srcProp):t==ShaderPropertyType.Vector?src.GetVector(it.srcProp):t==ShaderPropertyType.Int?src.GetInt(it.srcProp):src.GetFloat(it.srcProp);}
-dst.shader=targetSh;foreach(var kv in vals){if(!dst.HasProperty(kv.Key))continue;if(kv.Value is Texture tx)dst.SetTexture(kv.Key,tx);else if(kv.Value is Color col)dst.SetColor(kv.Key,col);else if(kv.Value is Vector4 vec)dst.SetVector(kv.Key,vec);else if(kv.Value is int iv)dst.SetInt(kv.Key,iv);else if(kv.Value is float fv)dst.SetFloat(kv.Key,fv);}
-EditorUtility.SetDirty(dst);convDstMap[src]=dst;convDstMap[src]=dst;if(src==convSrcMat||convDstMat==null)convDstMat=dst;count++;}AssetDatabase.SaveAssets();AssetDatabase.Refresh();lastCacheTime=0;convStatus=$"Created {count} material(s) with {convPlan.Count(x=>x.approved)} approved items!";
-}void ExportCSV(){
+
+static bool CompatibleProperty(Material material, int sourceIndex, Shader target, string destination)
+{
+    var source = material.shader;
+    int targetIndex = target.FindPropertyIndex(destination);
+    if (targetIndex < 0) return false;
+    var from = source.GetPropertyType(sourceIndex);
+    var to = target.GetPropertyType(targetIndex);
+    string property = source.GetPropertyName(sourceIndex);
+    if (MaterialCompareWindow.IsSaturationTransfer(property, destination))
+        return (property == "_MainTexHSVG" ? from == ShaderPropertyType.Vector : from == ShaderPropertyType.Range) &&
+            (destination == "_MainTexHSVG" ? to == ShaderPropertyType.Vector : to == ShaderPropertyType.Range);
+    if (from == ShaderPropertyType.Texture && to == ShaderPropertyType.Texture)
+        return source.GetPropertyTextureDimension(sourceIndex) == target.GetPropertyTextureDimension(targetIndex);
+    if (IsChannelConversion(property, from, destination, to))
+        return Mathf.Approximately(material.GetFloat(property), Mathf.Round(material.GetFloat(property))) &&
+               material.GetFloat(property) >= 0 && material.GetFloat(property) <= 3;
+    if (IsChannelConversion(destination, to, property, from))
+        return OneHotChannel(material.GetVector(property)) >= 0;
+    return from == to ||
+        ((from == ShaderPropertyType.Float || from == ShaderPropertyType.Range) &&
+         (to == ShaderPropertyType.Float || to == ShaderPropertyType.Range));
+}
+
+static bool IsChannelConversion(string scalar, ShaderPropertyType scalarType, string vector, ShaderPropertyType vectorType)
+{
+    return (scalarType == ShaderPropertyType.Float || scalarType == ShaderPropertyType.Range) &&
+        vectorType == ShaderPropertyType.Vector && scalar.EndsWith("Channel") && vector.EndsWith("MaskTex_Channel");
+}
+
+static int OneHotChannel(Vector4 value)
+{
+    for (int channel = 0; channel < 4; channel++)
+    {
+        Vector4 selector = Vector4.zero;
+        selector[channel] = 1;
+        if (value == selector) return channel;
+    }
+    return -1;
+}
+
+void ExecuteConversion()
+{
+    var inputs = GetConverterInputs();
+    var target = FindTargetShader();
+    if (!convAudited || target != auditedTarget || inputs.Count != auditedInputs.Count ||
+        inputs.Any(source => !auditedInputs.TryGetValue(source, out var shader) || shader != source.shader))
+    {
+        bool hadAudit = convAudited;
+        RunConversionAudit();
+        if (!convAudited || hadAudit) return;
+    }
+
+    string directory = string.IsNullOrWhiteSpace(convOutDir) ? "Assets/Converted_Materials" : convOutDir.Trim().Replace('\\', '/').TrimEnd('/');
+    if (directory != "Assets" && !directory.StartsWith("Assets/")) directory = "Assets/" + directory.TrimStart('/');
+    if (convBackup && !AssetDatabase.IsValidFolder(directory))
+    {
+        Directory.CreateDirectory(Path.Combine(Directory.GetParent(Application.dataPath).FullName, directory));
+        AssetDatabase.Refresh();
+    }
+
+    int count = 0;
+    foreach (var source in inputs)
+    {
+        var items = convPlan.Where(item => item.source == source && item.approved).ToList();
+        if (items.Count == 0) continue;
+
+        var destination = source.shader == target ? new Material(source) : new Material(target);
+        destination.name = source.name;
+        if (ShaderNamespaceRegistry.FamilyOf(target) == 2 && ShaderNamespaceRegistry.FamilyOf(source.shader) != 2)
+        {
+            foreach (var item in items.Where(item => item.dstProp.EndsWith("MaskTex")))
+            {
+                string strength = item.dstProp.Substring(0, item.dstProp.Length - 3) + "_Strength";
+                if (destination.HasFloat(strength)) destination.SetFloat(strength, 1);
+            }
+        }
+        foreach (var item in items) CopyConversionProperty(source, destination, item);
+        MaterialCompareWindow.ConvertPoiyomiLayers(source, destination);
+        if (source.GetTag("RenderType", false, "Opaque") == destination.GetTag("RenderType", false, "Opaque"))
+            destination.renderQueue = source.renderQueue;
+        if (ShaderNamespaceRegistry.FamilyOf(target) == 2)
+            MaterialCompareWindow.SyncAllToggles(destination);
+
+        if (convBackup)
+        {
+            string name = string.Concat(source.name.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+            string path = AssetDatabase.GenerateUniqueAssetPath($"{directory}/{name}_{target.name.Split('/').Last()}.mat");
+            AssetDatabase.CreateAsset(destination, path);
+        }
+        else
+        {
+            Undo.RecordObject(source, "Convert Shader");
+            EditorUtility.CopySerialized(destination, source);
+            DestroyImmediate(destination);
+            destination = source;
+            EditorUtility.SetDirty(destination);
+        }
+        convDstMap[source] = destination;
+        if (source == convSrcMat || !convDstMat) convDstMat = destination;
+        count++;
+    }
+    AssetDatabase.SaveAssets();
+    lastCacheTime = 0;
+    convAudited = false;
+    convStatus = $"Converted {count} of {inputs.Count} materials.";
+}
+
+static void CopyConversionProperty(Material source, Material destination, ConvItem item)
+{
+    string from = item.srcProp;
+    string to = item.dstProp;
+    if (MaterialCompareWindow.CopySaturation(source, from, destination, to)) return;
+    var sourceType = source.shader.GetPropertyType(source.shader.FindPropertyIndex(from));
+    var destinationType = destination.shader.GetPropertyType(destination.shader.FindPropertyIndex(to));
+    if (IsChannelConversion(from, sourceType, to, destinationType))
+    {
+        int channel = Mathf.RoundToInt(source.GetFloat(from));
+        if (channel >= 0 && channel < 4)
+        {
+            Vector4 selector = Vector4.zero;
+            selector[channel] = 1;
+            destination.SetVector(to, selector);
+        }
+        return;
+    }
+    if (IsChannelConversion(to, destinationType, from, sourceType))
+    {
+        int channel = OneHotChannel(source.GetVector(from));
+        if (channel >= 0) destination.SetFloat(to, channel);
+        return;
+    }
+    switch (sourceType)
+    {
+        case ShaderPropertyType.Texture:
+            destination.SetTexture(to, source.GetTexture(from));
+            destination.SetTextureScale(to, source.GetTextureScale(from));
+            destination.SetTextureOffset(to, source.GetTextureOffset(from));
+            MaterialCompareWindow.SyncHibikiTextureSlot(source, from, destination, to);
+            break;
+        case ShaderPropertyType.Color: destination.SetColor(to, source.GetColor(from)); break;
+        case ShaderPropertyType.Vector: destination.SetVector(to, source.GetVector(from)); break;
+        case ShaderPropertyType.Int: destination.SetInt(to, source.GetInt(from)); break;
+        default: destination.SetFloat(to, source.GetFloat(from)); break;
+    }
+}
+
+void ExportCSV(){
 var list=mats.Where(m=>m).Distinct().ToList();if(list.Count==0)return;if(autoUnlock)UnlockMaterials(list);Directory.CreateDirectory(outDir);
 var rows=new Dictionary<string,Dictionary<string,string>>();
 foreach(var m in list){var s=m.shader;
@@ -720,7 +946,7 @@ string path=AssetDatabase.GetAssetPath(tx);
 var imp=AssetImporter.GetAtPath(path) as TextureImporter;
 string cs=imp!=null?(imp.sRGBTexture?"sRGB":"Linear"):(tx.isDataSRGB?"sRGB":"Linear");
 string uv=m.HasProperty(n+"_UV")?$"{m.GetFloat(n+"_UV")}":m.HasProperty(n+"_UVMode")?$"{m.GetFloat(n+"_UVMode")}":m.HasProperty(n+"_Slot1")?$"Slot1:{m.GetVector(n+"_Slot1")}":"UV0";
-string ch=m.HasProperty(n+"_Channel")?$" | Ch:{m.GetVector(n+"_Channel")}":m.HasProperty(n+"Channel")?$" | Ch:{m.GetFloat(n+"Channel")}":"";
+string ch=m.HasVector(n+"_Channel")?$" | Ch:{m.GetVector(n+"_Channel")}":m.HasProperty(n+"Channel")?$" | Ch:{m.GetFloat(n+"Channel")}":"";
 var sc=m.GetTextureScale(n);var of=m.GetTextureOffset(n);
 string st=(sc!=Vector2.one||of!=Vector2.zero)?$" | Tiling:{sc} Off:{of}":"";
 string pStr=showTexPaths?$" [{path}]":"";

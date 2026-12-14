@@ -223,6 +223,7 @@ public class MaterialCompareWindow : EditorWindow
 
         RefreshShaderList();
         LoadDictionary();
+        Application.logMessageReceived += CaptureDebugLog;
     }
 
     static bool Pref(string key, bool fallback) => EditorPrefs.GetBool("MatCompare." + key, fallback);
@@ -231,6 +232,7 @@ public class MaterialCompareWindow : EditorWindow
 
     void OnDisable()
     {
+        Application.logMessageReceived -= CaptureDebugLog;
         EditorPrefs.SetFloat("MatCompare.previewHeight", previewHeight);
         EditorPrefs.SetString("MatCompare.exportFolder", exportFolderAssetPath);
         if (selectedTargetShader)
@@ -563,6 +565,7 @@ public class MaterialCompareWindow : EditorWindow
         if (next == shown) return;
 
         showDebug = next == 2;
+        if (showDebug) debugReport = null;
         if (!showDebug && next != (int)tab)
         {
             keptOriginal[(int)tab] = original;
@@ -596,20 +599,10 @@ public class MaterialCompareWindow : EditorWindow
             EditorGUILayout.LabelField("Converted", Describe(converted));
         }
 
-        GUILayout.Label("Export", EditorStyles.boldLabel);
+        GUILayout.Label("Material Export Settings", EditorStyles.boldLabel);
         using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
         {
             DrawExportFolder();
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                using (new EditorGUI.DisabledScope(!(original && (converted || selectedTargetShader))))
-                    if (GUILayout.Button("Export Bundle")) EditorApplication.delayCall += Export;
-                using (new EditorGUI.DisabledScope(!(original || (tab == Tab.Avatars && pairs.Count > 0))))
-                    if (GUILayout.Button("Export Issues")) EditorApplication.delayCall += ExportIssues;
-                using (new EditorGUI.DisabledScope(!CanWrite(converted)))
-                    if (GUILayout.Button("Load Changes")) EditorApplication.delayCall += LoadChanges;
-            }
-            EditorGUILayout.LabelField("Bundles and issue logs are saved in the ShaderCompare folder of your project.", EditorStyles.wordWrappedMiniLabel);
         }
 
         GUILayout.Label("Tools", EditorStyles.boldLabel);
@@ -621,29 +614,139 @@ public class MaterialCompareWindow : EditorWindow
                     if (original) EditorUtility.OpenPropertyEditor(original);
                     if (converted) EditorUtility.OpenPropertyEditor(converted);
                 }
-            if (GUILayout.Button("Reload Dictionary")) LoadDictionary();
+            using (new EditorGUI.DisabledScope(!CanWrite(converted)))
+                if (GUILayout.Button("Load Changes")) EditorApplication.delayCall += LoadChanges;
+            if (GUILayout.Button("Reload Dictionary"))
+            {
+                LoadDictionary();
+                debugReport = null;
+            }
             if (GUILayout.Button("Refresh Shaders")) RefreshShaderList();
             if (GUILayout.Button("Build Dictionary")) EditorApplication.delayCall += BuildDictionary;
         }
 
-        GUILayout.Label("Shader Keywords (Converted)", EditorStyles.boldLabel);
+        DrawDebugLogs();
+        EditorGUIUtility.labelWidth = 0;
+    }
+
+    readonly Queue<(LogType type, string text)> debugMessages = new Queue<(LogType, string)>();
+    readonly HashSet<string> expandedLogSections = new HashSet<string> { "Errors", "Issues", "Missing Namespace" };
+    IssueReport debugReport;
+    string debugExportStatus;
+    string debugSettingsLog;
+    List<(string title, string text)> debugSections;
+
+    void CaptureDebugLog(string message, string stackTrace, LogType type)
+    {
+        const int retainedMessages = 200;
+        if (debugMessages.Count == retainedMessages) debugMessages.Dequeue();
+        string text = $"[{type}] {message}";
+        if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
+            text += "\n" + stackTrace;
+        debugMessages.Enqueue((type, text));
+        if (showDebug) Repaint();
+    }
+
+    void DrawDebugLogs()
+    {
+        if (debugReport == null)
+        {
+            debugReport = BuildIssueReport();
+            debugSettingsLog = original && original.shader ? FormatSettingsLog() : "";
+        }
+        if (Event.current.type == EventType.Layout || debugSections == null)
+            debugSections = DebugLogSections(debugReport, debugSettingsLog);
+        var sections = debugSections;
+        GUILayout.Label("Current Logs", EditorStyles.boldLabel);
         using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
         {
-            var keywords = converted ? string.Join("\n", converted.shaderKeywords.OrderBy(k => k)) : "";
-            if (keywords.Length == 0)
+            using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUILayout.LabelField(converted ? "No keywords enabled." : "No converted material selected.");
+                if (GUILayout.Button("Refresh Logs"))
+                    EditorApplication.delayCall += () => { debugReport = null; Repaint(); };
+                if (GUILayout.Button("Copy All Logs"))
+                    EditorGUIUtility.systemCopyBuffer = FormatDebugLogs(sections);
+                if (GUILayout.Button("Export All Logs"))
+                    EditorApplication.delayCall += ExportAllDebugLogs;
             }
-            else
+            using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUILayout.SelectableLabel(keywords, EditorStyles.textArea,
-                    GUILayout.Height(converted.shaderKeywords.Length * EditorGUIUtility.singleLineHeight + 4));
-                if (GUILayout.Button("Copy Keywords", GUILayout.Width(120)))
-                    EditorGUIUtility.systemCopyBuffer = keywords;
+                using (new EditorGUI.DisabledScope(!(original && (converted || selectedTargetShader))))
+                    if (GUILayout.Button("Export Bundle")) EditorApplication.delayCall += Export;
+                using (new EditorGUI.DisabledScope(!(original || (tab == Tab.Avatars && pairs.Count > 0))))
+                    if (GUILayout.Button("Export Issues")) EditorApplication.delayCall += ExportIssues;
+            }
+            EditorGUILayout.LabelField("Unity messages captured since Material Compare opened (latest 200).", EditorStyles.wordWrappedMiniLabel);
+            if (!string.IsNullOrEmpty(debugExportStatus))
+                EditorGUILayout.HelpBox(debugExportStatus, MessageType.Info);
+            foreach (var section in sections)
+            {
+                bool expanded = expandedLogSections.Contains(section.title);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (EditorGUILayout.Foldout(expanded, section.title, true) != expanded)
+                    {
+                        if (expanded) expandedLogSections.Remove(section.title);
+                        else expandedLogSections.Add(section.title);
+                    }
+                    using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(section.text)))
+                        if (GUILayout.Button("Copy", GUILayout.Width(56)))
+                            EditorGUIUtility.systemCopyBuffer = section.text;
+                }
+                if (expanded)
+                {
+                    if (string.IsNullOrEmpty(section.text))
+                        EditorGUILayout.LabelField("No entries.", EditorStyles.miniLabel);
+                    else
+                    {
+                        var style = EditorStyles.wordWrappedLabel;
+                        float height = style.CalcHeight(new GUIContent(section.text), Mathf.Max(100, position.width - 45));
+                        EditorGUILayout.SelectableLabel(section.text, style, GUILayout.Height(height + 4));
+                    }
+                }
             }
         }
+    }
 
-        EditorGUIUtility.labelWidth = 0;
+    List<(string title, string text)> DebugLogSections(IssueReport report, string settings)
+    {
+        var shader = converted && converted.shader ? converted.shader : selectedTargetShader;
+        var errors = debugMessages.Where(entry => entry.type == LogType.Error || entry.type == LogType.Exception || entry.type == LogType.Assert)
+            .Select(entry => entry.text).Concat(FindKeywordIssues(converted).Select(issue => issue.message));
+        var issues = report.materialIssues.Where(entry => entry.issue != "OK")
+            .Select(entry => $"[{entry.rendererName} slot {entry.slot}] {entry.sourceMaterial} → {entry.targetMaterial}: {entry.issue}")
+            .Concat(report.propertyIssues.Where(entry => entry.status == nameof(Status.Differs))
+                .Select(entry => $"{entry.sourceProperty} = {entry.sourceValue} → {entry.targetProperty} = {entry.targetValue}"))
+            .Concat(warnings.Select(warning => $"{string.Join(", ", warning.materials.Where(material => material).Select(material => material.name))}: {warning.message}"));
+        var gaps = report.propertyIssues.Where(entry => shader && entry.isActiveSource &&
+                entry.status == nameof(Status.NoMatch) && shader.FindPropertyIndex(entry.targetProperty) < 0)
+            .Select(entry => $"{entry.sourceNamespace} | {entry.sourceProperty} = {entry.sourceValue} → {entry.targetProperty}");
+        return new List<(string title, string text)>
+        {
+            ("Logs", string.Join("\n", debugMessages.Where(entry => entry.type == LogType.Log || entry.type == LogType.Warning).Select(entry => entry.text))),
+            ("Errors", string.Join("\n", errors)),
+            ("Issues", string.Join("\n", issues)),
+            ("Missing Namespace", string.Join("\n", gaps)),
+            ("Material Settings", settings),
+            ("Shader Keywords (Converted)", converted ? string.Join("\n", converted.shaderKeywords.OrderBy(keyword => keyword)) : "")
+        };
+    }
+
+    static string FormatDebugLogs(IEnumerable<(string title, string text)> sections) =>
+        string.Join("\n\n", sections.Select(section => $"=== {section.title} ===\n{(string.IsNullOrEmpty(section.text) ? "No entries." : section.text)}"));
+
+    void ExportAllDebugLogs()
+    {
+        debugReport = BuildIssueReport();
+        debugSettingsLog = original && original.shader ? FormatSettingsLog() : "";
+        var folder = IssueLogFolder();
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "all_logs.txt"), FormatDebugLogs(DebugLogSections(debugReport, debugSettingsLog)));
+        WriteIssueLogs(folder, debugReport);
+        if (!string.IsNullOrEmpty(debugSettingsLog))
+            File.WriteAllText(Path.Combine(folder, "settings.txt"), debugSettingsLog);
+        debugExportStatus = $"Logs exported to {folder}.";
+        Repaint();
     }
 
     void DrawAvatarInputs()
@@ -688,8 +791,6 @@ public class MaterialCompareWindow : EditorWindow
 
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    if (sourceAvatar && !targetAvatar && GUILayout.Button("Create Test Copy", EditorStyles.miniButton))
-                        EditorApplication.delayCall += MakeCopy;
                     if (GUILayout.Button("Rescan", EditorStyles.miniButton, GUILayout.Width(64)))
                         EditorApplication.delayCall += () => { BuildPairs(); Select(0); Repaint(); };
                 }
@@ -802,6 +903,9 @@ public class MaterialCompareWindow : EditorWindow
             using (new EditorGUI.DisabledScope(!CanCopyAndExport()))
                 if (GUILayout.Button("Copy & Export Mats"))
                     EditorApplication.delayCall += CopyAndExportMaterials;
+            using (new EditorGUI.DisabledScope(!sourceAvatar || targetAvatar))
+                if (GUILayout.Button("Create Test Avatar"))
+                    EditorApplication.delayCall += MakeCopy;
             using (new EditorGUI.DisabledScope(!sourceAvatar))
                 if (GUILayout.Button(sourceAvatar ? "Apply to Test Avatar" : "Apply to Test Avatar (set a Source Avatar first)"))
                     EditorApplication.delayCall += ApplyToTestAvatar;
@@ -1074,6 +1178,7 @@ public class MaterialCompareWindow : EditorWindow
     static Shader FindHibikiToonShader()
     {
         return Shader.Find("!Hibiki/Toon")
+            ?? Shader.Find("!Hibiki/Toon")
             ?? Shader.Find("Hibiki/Toon")
             ?? FindHibikiToonShader();
     }
@@ -1261,7 +1366,7 @@ public class MaterialCompareWindow : EditorWindow
                     continue;
                 }
 
-                if (Group(propType) != Group(TypeOf(newMat, mapped)))
+                if (!IsSaturationTransfer(srcProp, mapped) && Group(propType) != Group(TypeOf(newMat, mapped)))
                 {
                     withheldList.Add($"{srcProp} -> {mapped} (type mismatch)");
                     continue;
@@ -1305,6 +1410,7 @@ public class MaterialCompareWindow : EditorWindow
             try
             {
                 ConvertMasks(srcMat, newMat, textures, targetFolder);
+                ConvertPoiyomiLayers(srcMat, newMat, message => Warn(newMat, message));
                 ConvertRamp(srcMat, newMat);
                 ConvertMatcapBlend(srcMat, newMat, 1);
                 ConvertMatcapBlend(srcMat, newMat, 2);
@@ -1360,7 +1466,6 @@ public class MaterialCompareWindow : EditorWindow
             InvalidateRows();
         }
 
-        EditorUtility.RevealInFinder(fullManifestPath);
         EditorUtility.DisplayDialog(
             "Copy & Export Materials",
             $"Copied {records.Count} material(s) to:\n{targetFolder}\n\nTarget Shader: {selectedTargetShader.name}" +
@@ -1372,6 +1477,10 @@ public class MaterialCompareWindow : EditorWindow
     {
         if (overrides.TryGetValue(srcProp, out var ov) && !string.IsNullOrWhiteSpace(ov))
             return ov.Trim();
+        string saturation = IsHibiki(targetMat) ? "_ColorSaturation"
+            : targetMat.shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ? "_MainTexHSVG"
+            : targetMat.shader.name.IndexOf("Poiyomi", StringComparison.OrdinalIgnoreCase) >= 0 ? "_Saturation" : "";
+        if (IsSaturationTransfer(srcProp, saturation) && Has(targetMat, saturation)) return saturation;
         var mapped = Mapped(srcProp, targetMat.shader);
         if (mapped != null)
             return mapped;
@@ -1380,7 +1489,7 @@ public class MaterialCompareWindow : EditorWindow
         if (useSmartFallback && propType != ShaderPropertyType.Texture)
         {
             var smart = FindSmartSuggestion(srcProp, srcProp, propType);
-            if (smart != null && Has(targetMat, smart.TargetProperty))
+            if (smart != null && smart.TargetProperty != "_ColorSaturation" && smart.TargetProperty != "_ColorContrast" && Has(targetMat, smart.TargetProperty))
                 return smart.TargetProperty;
         }
         return "";
@@ -1400,7 +1509,10 @@ public class MaterialCompareWindow : EditorWindow
         }
     }
 
-    static bool IsHibiki(Material m) => m && m.shader && m.shader.name.StartsWith("Hibiki");
+    static bool IsHibiki(Material m) => m && IsHibikiShader(m.shader);
+
+    static bool IsHibikiShader(Shader shader) => shader &&
+        shader.name.TrimStart('!').StartsWith("Hibiki/", StringComparison.OrdinalIgnoreCase);
 
     bool IsTargetMaterial(Material m) => m && m.shader && (IsHibiki(m) || m.shader == selectedTargetShader);
 
@@ -1791,7 +1903,7 @@ public class MaterialCompareWindow : EditorWindow
 
     static bool Declares(Shader shader, string keyword) => shader.keywordSpace.keywordNames.Contains(keyword);
 
-    static void SyncAllToggles(Material m)
+    public static void SyncAllToggles(Material m)
     {
         for (int i = 0; i < m.shader.GetPropertyCount(); i++) SyncToggle(m, m.shader.GetPropertyName(i));
     }
@@ -1881,9 +1993,88 @@ public class MaterialCompareWindow : EditorWindow
 
     static bool CopyValue(Material from, string source, Material to, string dest)
     {
+        if (CopySaturation(from, source, to, dest)) return true;
         if (TypeOf(from, source) != ShaderPropertyType.Texture) return Write(to, dest, Read(from, source));
         to.SetTexture(dest, from.GetTexture(source));
+        SyncHibikiTextureSlot(from, source, to, dest);
         return true;
+    }
+
+    public static bool IsSaturationTransfer(string source, string target)
+    {
+        return source == "_ColorSaturation" && (target == "_Saturation" || target == "_MainTexHSVG") ||
+            target == "_ColorSaturation" && (source == "_Saturation" || source == "_MainTexHSVG");
+    }
+
+    public static bool CopySaturation(Material source, string from, Material target, string to)
+    {
+        if (!IsSaturationTransfer(from, to)) return false;
+        float value;
+        if (from == "_MainTexHSVG")
+            value = source.GetVector(from).y;
+        else if (from == "_Saturation")
+            value = source.HasFloat("_MainColorAdjustToggle") && source.GetFloat("_MainColorAdjustToggle") == 0
+                ? 1 : source.GetFloat(from) + 1;
+        else
+            value = source.GetFloat(from);
+
+        if (to == "_MainTexHSVG")
+        {
+            var hsvg = target.GetVector(to);
+            hsvg.y = value;
+            target.SetVector(to, hsvg);
+        }
+        else
+        {
+            var range = target.shader.GetPropertyRangeLimits(target.shader.FindPropertyIndex(to));
+            target.SetFloat(to, Mathf.Clamp(to == "_Saturation" ? value - 1 : value, range.x, range.y));
+            if (to == "_Saturation" && !Mathf.Approximately(value, 1) && target.HasFloat("_MainColorAdjustToggle"))
+            {
+                target.SetFloat("_MainColorAdjustToggle", 1);
+                if (Declares(target.shader, "COLOR_GRADING_HDR")) target.EnableKeyword("COLOR_GRADING_HDR");
+            }
+        }
+        return true;
+    }
+
+    public static void SyncHibikiTextureSlot(Material source, string sourceProperty, Material target, string targetProperty)
+    {
+        if (!IsHibiki(target)) return;
+
+        bool enabled = TextureSlotEnabled(source, sourceProperty) && (IsHibiki(source) || target.GetTexture(targetProperty));
+        SetHibikiSlotEnabled(target, targetProperty, enabled);
+    }
+
+    static void SetHibikiSlotEnabled(Material target, string targetProperty, bool enabled)
+    {
+        string targetPacked = targetProperty + "_Slot2";
+        if (target.HasVector(targetPacked))
+        {
+            // Hibiki packs the slot's enable flag in x alongside scroll and clock settings.
+            var state = target.GetVector(targetPacked);
+            state.x = enabled ? 1 : 0;
+            target.SetVector(targetPacked, state);
+        }
+        else if (target.HasFloat(targetProperty + "_On"))
+        {
+            target.SetFloat(targetProperty + "_On", enabled ? 1 : 0);
+        }
+    }
+
+    static bool TextureSlotEnabled(Material material, string property)
+    {
+        string packed = property + "_Slot2";
+        string toggle = property + "_On";
+        if (IsHibiki(material) && material.HasVector(packed))
+            return material.GetVector(packed).x != 0;
+        if (IsHibiki(material) && material.HasFloat(toggle))
+            return material.GetFloat(toggle) != 0;
+        if (property.StartsWith("_Detail", StringComparison.Ordinal) && material.HasFloat("_DetailEnabled") &&
+            material.GetFloat("_DetailEnabled") == 0)
+            return false;
+        if (property == "_BumpMap" && material.HasFloat("_UseBumpMap") && material.GetFloat("_UseBumpMap") == 0)
+            return false;
+        return material.GetTexture(property) != null;
     }
 
     bool HasExplicitMap(string source) =>
@@ -2040,6 +2231,11 @@ public class MaterialCompareWindow : EditorWindow
     {
         if (ignored.Contains(name)) return Status.Ignored;
         if (!converted || !Has(converted, dest)) return Status.NoMatch;
+        if (IsHibiki(converted) && TypeOf(original, name) == ShaderPropertyType.Texture &&
+            TypeOf(converted, dest) == ShaderPropertyType.Texture &&
+            (converted.HasVector(dest + "_Slot2") || converted.HasFloat(dest + "_On")) &&
+            TextureSlotEnabled(original, name) != TextureSlotEnabled(converted, dest))
+            return Status.Differs;
         if (TypeOf(original, name) == ShaderPropertyType.Texture && UVOf(original, name) != 0 &&
             TypeOf(converted, dest) == ShaderPropertyType.Texture && IsRedrawn(converted, dest, name))
             return Status.Matched;
@@ -2320,14 +2516,22 @@ public class MaterialCompareWindow : EditorWindow
         return val;
     }
 
+    string IssueLogFolder()
+    {
+        string name = original ? original.name : (sourceAvatar ? sourceAvatar.name : "Comparison");
+        return Path.Combine("ShaderCompare", name, "IssueLogs");
+    }
+
     void ExportIssues()
     {
-        string baseName = original ? original.name : (sourceAvatar ? sourceAvatar.name : "Comparison");
-        var folder = Path.Combine("ShaderCompare", baseName, "IssueLogs");
+        var folder = IssueLogFolder();
         Directory.CreateDirectory(folder);
+        WriteIssueLogs(folder, BuildIssueReport());
+    }
 
+    IssueReport BuildIssueReport()
+    {
         var allMatSlots = new List<MaterialIssueEntry>();
-        var matIssues = new List<MaterialIssueEntry>();
         foreach (var p in tab == Tab.Avatars ? pairs : new List<Pair>())
         {
             var dstRenderer = p.targetRenderer ? p.targetRenderer : Counterpart(p.renderer);
@@ -2350,11 +2554,9 @@ public class MaterialCompareWindow : EditorWindow
                 issue = statusText
             };
             allMatSlots.Add(entry);
-            if (statusText.StartsWith("ISSUE:")) matIssues.Add(entry);
         }
 
         var allProps = new List<PropertyIssueEntry>();
-        var propIssues = new List<PropertyIssueEntry>();
         var deferredFixes = new List<PropertyIssueEntry>();
 
         if (original && original.shader)
@@ -2443,14 +2645,13 @@ public class MaterialCompareWindow : EditorWindow
                 };
 
                 allProps.Add(entry);
-                if (st == Status.Differs || st == Status.NoMatch) propIssues.Add(entry);
                 if (needsManualFix) deferredFixes.Add(entry);
             }
         }
 
         int actionableCount = deferredFixes.Count(x => x.actionRequired);
 
-        var report = new IssueReport
+        return new IssueReport
         {
             exportedAtUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             sourceAvatar = sourceAvatar ? sourceAvatar.name : "",
@@ -2463,12 +2664,22 @@ public class MaterialCompareWindow : EditorWindow
             deferredFixes = deferredFixes.ToArray()
         };
 
+    }
+
+    void WriteIssueLogs(string folder, IssueReport report)
+    {
+        var allMatSlots = report.materialIssues;
+        var matIssues = allMatSlots.Where(entry => entry.issue != "OK").ToList();
+        var allProps = report.propertyIssues;
+        var propIssues = allProps.Where(entry => entry.status == nameof(Status.Differs) || entry.status == nameof(Status.NoMatch)).ToList();
+        var deferredFixes = report.deferredFixes;
+        int actionableCount = report.actionableManualFixCount;
         var sb = new StringBuilder();
         sb.AppendLine($"Exported (UTC): {report.exportedAtUtc}");
         sb.AppendLine($"Source Avatar: {report.sourceAvatar} | Target Avatar: {report.targetAvatar}");
         sb.AppendLine($"Original Material: {report.originalMaterial} ({(original && original.shader ? original.shader.name : "<none>")})");
         sb.AppendLine($"Converted Material: {report.convertedMaterial} ({(converted && converted.shader ? converted.shader.name : "<none>")})");
-        sb.AppendLine($"Summary: {matIssues.Count}/{allMatSlots.Count} material slot issues | {propIssues.Count}/{allProps.Count} property issues (Differs/NoMatch) | {actionableCount} active deferred fixes");
+        sb.AppendLine($"Summary: {matIssues.Count}/{allMatSlots.Length} material slot issues | {propIssues.Count}/{allProps.Length} property issues (Differs/NoMatch) | {actionableCount} active deferred fixes");
         sb.AppendLine();
 
         sb.AppendLine($"=== Active Deferred Fixes ({actionableCount}) ===");
@@ -2506,7 +2717,6 @@ public class MaterialCompareWindow : EditorWindow
             actionableCount = actionableCount,
             items = deferredFixes.Where(x => x.actionRequired).ToArray()
         }, true), utf8NoBom);
-        EditorUtility.RevealInFinder(logPath);
     }
 
     // ---------- Automatic conversion ----------
@@ -2660,12 +2870,13 @@ public class MaterialCompareWindow : EditorWindow
 
     void ConvertMasks(Material from, Material to, List<KeyValuePair<string, string>> textures, string folder)
     {
-        // Poiyomi packs two detail masks in one image: red for texture, green for normal.
-        if (Has(from, "_DetailMask") && from.GetTexture("_DetailMask") && Has(to, "_DetailNormalTex"))
+        // Keep the older mask path for other source shaders.
+        if (!IsPoiyomiToHibiki(from, to) && Has(from, "_DetailMask") && from.GetTexture("_DetailMask") && Has(to, "_DetailNormalTex"))
         {
             if (Has(from, "_DetailNormalMap") && from.GetTexture("_DetailNormalMap"))
             {
                 to.SetTexture("_DetailNormalTex", from.GetTexture("_DetailMask"));
+                SyncHibikiTextureSlot(from, "_DetailMask", to, "_DetailNormalTex");
                 SetNumber(to, "_DetailNormal_Strength", 1);
                 SetChannel(to, "_DetailNormalTex", 1);
                 textures.Add(new KeyValuePair<string, string>("_DetailMask", "_DetailNormalTex"));
@@ -2676,7 +2887,122 @@ public class MaterialCompareWindow : EditorWindow
             if (pair.Value != "_DetailNormalTex")
                 EnableMask(from, pair.Key, to, pair.Value, pair.Key == "_DetailMask" ? 0 : -1);
 
-        foreach (var pair in textures) ConvertUV(from, pair.Key, to, pair.Value, folder, null);
+        foreach (var pair in textures)
+        {
+            if (IsPoiyomiToHibiki(from, to) && (pair.Key == "_DecalMask" || pair.Key.StartsWith("_DecalTexture") ||
+                pair.Key == "_DetailMask" || pair.Key == "_DetailTex" || pair.Key == "_DetailNormalMap"))
+                continue;
+            ConvertUV(from, pair.Key, to, pair.Value, folder, null);
+        }
+    }
+
+    static bool IsPoiyomiToHibiki(Material source, Material target) =>
+        IsHibiki(target) && source.shader.name.IndexOf("Poiyomi", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    public static void ConvertPoiyomiLayers(Material source, Material target, Action<string> warn = null)
+    {
+        if (!IsPoiyomiToHibiki(source, target)) return;
+
+        if (source.HasFloat("_DetailEnabled") && source.GetFloat("_DetailEnabled") != 0)
+        {
+            bool hasDetailImage = CopyPoiyomiLayerTexture(source, "_DetailTex", target, "_DetailTex", warn);
+            if (target.HasTexture("_DetailTex"))
+                SetHibikiSlotEnabled(target, "_DetailTex", true);
+            CopyPoiyomiLayerTexture(source, "_DetailNormalMap", target, "_DetailNormalMap", warn);
+            if (target.HasTexture("_DetailTex") && CopyPoiyomiLayerTexture(source, "_DetailMask", target, "_DetailTexMaskTex", warn))
+                SetChannel(target, "_DetailTexMaskTex", 0);
+            if (target.HasTexture("_DetailNormalMap") && target.GetTexture("_DetailNormalMap") && CopyPoiyomiLayerTexture(source, "_DetailMask", target, "_DetailNormalTex", warn))
+                SetChannel(target, "_DetailNormalTex", 1);
+
+            // With no assigned image, Poiyomi uses this constant gray in its shader.
+            // Hibiki's unassigned detail texture is white, so put the gray into the color weights.
+            float colorSpaceDouble = QualitySettings.activeColorSpace == ColorSpace.Linear ? Mathf.Pow(2f, 2.2f) : 2f;
+            float brightness = source.HasFloat("_DetailBrightness") ? source.GetFloat("_DetailBrightness") : 1;
+            float strength = source.HasFloat("_DetailTexIntensity") ? source.GetFloat("_DetailTexIntensity") : 1;
+            Color tint = source.HasColor("_DetailTint") ? source.GetColor("_DetailTint") : Color.white;
+            if (QualitySettings.activeColorSpace == ColorSpace.Linear) tint = tint.linear;
+            float fallbackGray = hasDetailImage ? 1 : 0.21763764082f;
+            var weights = new Vector4(tint.r * fallbackGray, tint.g * fallbackGray, tint.b * fallbackGray, 1);
+            float gain = brightness * colorSpaceDouble;
+            if (!hasDetailImage && strength > 1)
+            {
+                // Fold extra strength into the uniform multiplier while leaving the mask's coverage intact.
+                weights.x = 1 + (weights.x * gain - 1) * strength;
+                weights.y = 1 + (weights.y * gain - 1) * strength;
+                weights.z = 1 + (weights.z * gain - 1) * strength;
+                gain = 1;
+                if (Mathf.Min(weights.x, weights.y, weights.z) < 0)
+                    warn?.Invoke("Poiyomi detail intensity can make the solid tint negative before lighting. Check the darkest parts of the mask.");
+            }
+            else if (strength > 1)
+                warn?.Invoke("Poiyomi detail intensity exceeds Hibiki's detail opacity range for an assigned texture.");
+            if (target.HasVector("_DetailTex_Channel")) target.SetVector("_DetailTex_Channel", weights);
+            SetNumber(target, "_DetailGain", gain);
+            SetNumber(target, "_DetailStrength", Mathf.Clamp01(strength));
+            if (source.HasFloat("_DetailNormalMapScale"))
+                SetNumber(target, "_DetailNormalMapScale", source.GetFloat("_DetailNormalMapScale"));
+        }
+
+        for (int layer = 0; layer < 4; layer++)
+        {
+            string suffix = layer == 0 ? "" : layer.ToString(CultureInfo.InvariantCulture);
+            string toggle = "_DecalEnabled" + suffix;
+            if (!source.HasFloat(toggle) || source.GetFloat(toggle) == 0) continue;
+            string prefix = "_Decal" + (layer + 1);
+            string image = "_DecalTexture" + suffix;
+            CopyPoiyomiLayerTexture(source, image, target, prefix + "Tex", warn);
+            if (target.HasTexture(prefix + "Tex"))
+                SetHibikiSlotEnabled(target, prefix + "Tex", true);
+            string tiled = "_DecalTiled" + suffix;
+            if (source.HasFloat(tiled)) SetNumber(target, prefix + "Placement", source.GetFloat(tiled));
+
+            string channelProperty = "_Decal" + layer + "MaskChannel";
+            int channel = source.HasInteger(channelProperty) ? source.GetInteger(channelProperty) :
+                source.HasFloat(channelProperty) ? Mathf.RoundToInt(source.GetFloat(channelProperty)) : layer;
+            string mask = prefix + "MaskTex";
+            if (channel >= 0 && channel < 4 && CopyPoiyomiLayerTexture(source, "_DecalMask", target, mask, warn))
+                SetChannel(target, mask, channel);
+            else if (target.HasTexture(mask))
+            {
+                target.SetTexture(mask, null);
+                SyncHibikiTextureSlot(source, "_DecalMask", target, mask);
+            }
+
+            string blend = "_DecalBlendType" + suffix;
+            if (!source.HasFloat(blend)) continue;
+            switch (Mathf.RoundToInt(source.GetFloat(blend)))
+            {
+                case 0: SetNumber(target, prefix + "Layer_Blend", 0); break;
+                case 2: SetNumber(target, prefix + "Layer_Blend", 1); break;
+                case 8: SetNumber(target, prefix + "Layer_Blend", 2); break;
+                case 6: SetNumber(target, prefix + "Layer_Blend", 3); break;
+                default: warn?.Invoke($"Decal {layer + 1} uses a Poiyomi blend mode without a direct Hibiki equivalent."); break;
+            }
+        }
+    }
+
+    static bool CopyPoiyomiLayerTexture(Material source, string from, Material target, string to, Action<string> warn)
+    {
+        if (!source.HasTexture(from) || !target.HasTexture(to) || !source.GetTexture(from)) return false;
+        target.SetTexture(to, source.GetTexture(from));
+        target.SetTextureScale(to, source.GetTextureScale(from));
+        target.SetTextureOffset(to, source.GetTextureOffset(from));
+        SyncHibikiTextureSlot(source, from, target, to);
+
+        if (source.HasVector(from + "Pan") && target.HasVector(to + "_Pan"))
+            target.SetVector(to + "_Pan", source.GetVector(from + "Pan"));
+        string uvProperty = from + "UV";
+        int uv = source.HasInteger(uvProperty) ? source.GetInteger(uvProperty) : UVOf(source, from);
+        string slot = to + "_Slot0";
+        if (target.HasVector(slot) && uv >= 0 && uv <= 3)
+        {
+            var state = target.GetVector(slot);
+            state.x = uv < 2 ? uv : uv + 2;
+            target.SetVector(slot, state);
+        }
+        else if (uv != 0)
+            warn?.Invoke($"{from} uses a UV projection that could not be transferred to {to}.");
+        return true;
     }
 
     void ConvertRamp(Material from, Material to)
@@ -2690,6 +3016,7 @@ public class MaterialCompareWindow : EditorWindow
             string use = $"_UtilGrad{slot}_UseTexture", tex = $"_UtilGrad{slot}_Tex";
             if (!Has(to, use) || !Has(to, tex) || (to.GetFloat(use) != 0 && to.GetTexture(tex) != ramp)) continue;
             to.SetTexture(tex, ramp);
+            SyncHibikiTextureSlot(from, "_ToonRamp", to, tex);
             SetNumber(to, use, 1);
             if (!SetChoice(to, "_ShadeRamp", slot, "Gradient " + slot, "Custom " + slot, "Custom Gradient " + slot, slot))
                 Warn(to, $"The toon ramp is in Custom Gradient {slot}. Pick that gradient under Ramp in the Inspector, then press Use Inspector Value.", "_ShadeRamp", slot);
@@ -3107,10 +3434,11 @@ public class MaterialCompareWindow : EditorWindow
             bool changed = false;
             for (int i = 0; i < from.Length && i < materials.Length; i++)
             {
-                if (!from[i] || IsHibiki(from[i])) continue;
-                if (!latest.TryGetValue(SourceId(from[i]), out var hibiki)) hibiki = FindHibiki(from[i]);
-                if (!hibiki) { missing.Add(from[i].name); continue; }
-                materials[i] = hibiki;
+                if (!from[i] || from[i].shader == selectedTargetShader) continue;
+                if (!latest.TryGetValue(SourceId(from[i]), out var replacement) && IsHibikiShader(selectedTargetShader))
+                    replacement = FindHibiki(from[i]);
+                if (!replacement) { missing.Add(from[i].name); continue; }
+                materials[i] = replacement;
                 changed = true;
                 slots++;
             }
@@ -3204,6 +3532,20 @@ public class MaterialCompareWindow : EditorWindow
         var folder = Path.Combine("ShaderCompare", original.name);
         Directory.CreateDirectory(folder);
 
+        File.WriteAllText(Path.Combine(folder, "settings.txt"), FormatSettingsLog());
+
+        if (target || WholeAvatar || SpherePreview)
+        {
+            Bounds bounds = Frame();
+            Setup(bounds);
+            SaveImage(bounds, false, Path.Combine(folder, "original.png"));
+            if (TwoPreviews) SaveImage(bounds, true, Path.Combine(folder, "hibiki.png"));
+        }
+        EditorUtility.RevealInFinder(Path.Combine(folder, "settings.txt"));
+    }
+
+    string FormatSettingsLog()
+    {
         string targetShaderName = converted && converted.shader ? converted.shader.name : (selectedTargetShader ? selectedTargetShader.name : "<none>");
         var text = new StringBuilder($"Original: {original.name} ({original.shader.name})\nTarget Shader: {targetShaderName}\n");
         var source = original.shader;
@@ -3228,16 +3570,7 @@ public class MaterialCompareWindow : EditorWindow
             text.AppendLine("\nEnabled keywords on converted material:");
             foreach (var keyword in converted.shaderKeywords.OrderBy(k => k)) text.AppendLine(keyword);
         }
-        File.WriteAllText(Path.Combine(folder, "settings.txt"), text.ToString());
-
-        if (target || WholeAvatar || SpherePreview)
-        {
-            Bounds bounds = Frame();
-            Setup(bounds);
-            SaveImage(bounds, false, Path.Combine(folder, "original.png"));
-            if (TwoPreviews) SaveImage(bounds, true, Path.Combine(folder, "hibiki.png"));
-        }
-        EditorUtility.RevealInFinder(Path.Combine(folder, "settings.txt"));
+        return text.ToString();
     }
 
     void SaveImage(Bounds bounds, bool useConverted, string path)

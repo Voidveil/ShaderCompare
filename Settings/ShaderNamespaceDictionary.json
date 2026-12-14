@@ -35111,6 +35111,300 @@
             "Poiyomi": "",
             "LilToon": "",
             "Hibiki": "_IntersectionAmount"
+        },
+        {
+            "Category": "MATCAP 2ND / EXTRA LAYERS",
+            "Label": "MatCap 2 Color",
+            "Poiyomi": "_Matcap2Color",
+            "LilToon": "_MatCap2ndColor",
+            "Hibiki": "_Matcap2Color"
+        },
+        {
+            "Category": "MATCAP (LAYER 1)",
+            "Label": "MatCap 1 Color Intensity",
+            "Poiyomi": "_MatcapIntensity",
+            "LilToon": "",
+            "Hibiki": "_Matcap1ColorIntensity"
+        },
+        {
+            "Category": "MATCAP (LAYER 1)",
+            "Label": "MatCap 1 Mask Channel",
+            "Poiyomi": "_MatcapMaskChannel",
+            "LilToon": "",
+            "Hibiki": "_Matcap1MaskTex_Channel"
+        },
+        {
+            "Category": "MATCAP 2ND / EXTRA LAYERS",
+            "Label": "MatCap 2 Color Intensity",
+            "Poiyomi": "_Matcap2Intensity",
+            "LilToon": "",
+            "Hibiki": "_Matcap2ColorIntensity"
+        },
+        {
+            "Category": "MATCAP 2ND / EXTRA LAYERS",
+            "Label": "MatCap 2 Mask Channel",
+            "Poiyomi": "_Matcap2MaskChannel",
+            "LilToon": "",
+            "Hibiki": "_Matcap2MaskTex_Channel"
+        },
+        {
+            "Category": "EMISSION (LAYER 1)",
+            "Label": "Emission 1 Mask Channel",
+            "Poiyomi": "_EmissionMaskChannel",
+            "LilToon": "",
+            "Hibiki": "_EmissionMaskTex_Channel"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 2 Mask Channel",
+            "Poiyomi": "_EmissionMask1Channel",
+            "LilToon": "",
+            "Hibiki": "_Emission2MaskTex_Channel"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 3 Mask Channel",
+            "Poiyomi": "_EmissionMask2Channel",
+            "LilToon": "",
+            "Hibiki": "_Emission3MaskTex_Channel"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 3 Toggle",
+            "Poiyomi": "_EnableEmission2",
+            "LilToon": "",
+            "Hibiki": "_Emission3On"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 3 Color",
+            "Poiyomi": "_EmissionColor2",
+            "LilToon": "",
+            "Hibiki": "_Emission3Color"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 3 Map",
+            "Poiyomi": "_EmissionMap2",
+            "LilToon": "",
+            "Hibiki": "_Emission3Map"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 3 Mask",
+            "Poiyomi": "_EmissionMask2",
+            "LilToon": "",
+            "Hibiki": "_Emission3MaskTex"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 3 Strength",
+            "Poiyomi": "_EmissionStrength2",
+            "LilToon": "",
+            "Hibiki": "_Emission3Strength"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 4 Mask Channel",
+            "Poiyomi": "_EmissionMask3Channel",
+            "LilToon": "",
+            "Hibiki": "_Emission4MaskTex_Channel"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 4 Toggle",
+            "Poiyomi": "_EnableEmission3",
+            "LilToon": "",
+            "Hibiki": "_Emission4On"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 4 Color",
+            "Poiyomi": "_EmissionColor3",
+            "LilToon": "",
+            "Hibiki": "_Emission4Color"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 4 Map",
+            "Poiyomi": "_EmissionMap3",
+            "LilToon": "",
+            "Hibiki": "_Emission4Map"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 4 Mask",
+            "Poiyomi": "_EmissionMask3",
+            "LilToon": "",
+            "Hibiki": "_Emission4MaskTex"
+        },
+        {
+            "Category": "EMISSION 2ND / EXTRA LAYERS",
+            "Label": "Emission 4 Strength",
+            "Poiyomi": "_EmissionStrength3",
+            "LilToon": "",
+            "Hibiki": "_Emission4Strength"
+        },
+        {
+            "Category": "OUTLINE",
+            "Label": "Outline Mask Channel",
+            "Poiyomi": "_OutlineMaskChannel",
+            "LilToon": "",
+            "Hibiki": "_OutlineMaskTex_Channel"
+        },
+        {
+            "Category": "RIM LIGHT",
+            "Label": "Rim Mask Channel",
+            "Poiyomi": "_RimMaskChannel",
+            "LilToon": "",
+            "Hibiki": "_Rim1MaskTex_Channel"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Detail Texture",
+            "Poiyomi": "_DetailTex",
+            "LilToon": "",
+            "Hibiki": "_DetailTex"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Detail Texture Mask",
+            "Poiyomi": "_DetailMask",
+            "LilToon": "",
+            "Hibiki": "_DetailTexMaskTex"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Detail Texture Strength",
+            "Poiyomi": "_DetailTexIntensity",
+            "LilToon": "",
+            "Hibiki": "_DetailStrength"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 1 Toggle",
+            "Poiyomi": "_DecalEnabled",
+            "LilToon": "",
+            "Hibiki": "_Decal1On"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 1 Texture",
+            "Poiyomi": "_DecalTexture",
+            "LilToon": "",
+            "Hibiki": "_Decal1Tex"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 1 Color",
+            "Poiyomi": "_DecalColor",
+            "LilToon": "",
+            "Hibiki": "_Decal1Color"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 1 Opacity",
+            "Poiyomi": "_DecalBlendAlpha",
+            "LilToon": "",
+            "Hibiki": "_Decal1Opacity"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 2 Toggle",
+            "Poiyomi": "_DecalEnabled1",
+            "LilToon": "",
+            "Hibiki": "_Decal2On"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 2 Texture",
+            "Poiyomi": "_DecalTexture1",
+            "LilToon": "",
+            "Hibiki": "_Decal2Tex"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 2 Color",
+            "Poiyomi": "_DecalColor1",
+            "LilToon": "",
+            "Hibiki": "_Decal2Color"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 2 Opacity",
+            "Poiyomi": "_DecalBlendAlpha1",
+            "LilToon": "",
+            "Hibiki": "_Decal2Opacity"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 3 Toggle",
+            "Poiyomi": "_DecalEnabled2",
+            "LilToon": "",
+            "Hibiki": "_Decal3On"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 3 Texture",
+            "Poiyomi": "_DecalTexture2",
+            "LilToon": "",
+            "Hibiki": "_Decal3Tex"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 3 Color",
+            "Poiyomi": "_DecalColor2",
+            "LilToon": "",
+            "Hibiki": "_Decal3Color"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 3 Opacity",
+            "Poiyomi": "_DecalBlendAlpha2",
+            "LilToon": "",
+            "Hibiki": "_Decal3Opacity"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 4 Toggle",
+            "Poiyomi": "_DecalEnabled3",
+            "LilToon": "",
+            "Hibiki": "_Decal4On"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 4 Texture",
+            "Poiyomi": "_DecalTexture3",
+            "LilToon": "",
+            "Hibiki": "_Decal4Tex"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 4 Color",
+            "Poiyomi": "_DecalColor3",
+            "LilToon": "",
+            "Hibiki": "_Decal4Color"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 4 Opacity",
+            "Poiyomi": "_DecalBlendAlpha3",
+            "LilToon": "",
+            "Hibiki": "_Decal4Opacity"
+        },
+        {
+            "Category": "OTHER / INTERNAL",
+            "Label": "Decal 1 Mask",
+            "Poiyomi": "_DecalMask",
+            "LilToon": "",
+            "Hibiki": "_Decal1MaskTex"
+        },
+        {
+            "Category": "MAIN COLOR (BASE)",
+            "Label": "Base Saturation",
+            "Poiyomi": "_Saturation",
+            "LilToon": "_MainTexHSVG",
+            "Hibiki": "_ColorSaturation"
         }
     ]
 }
